@@ -2,6 +2,7 @@ package io.github.nanomuse.hands
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -14,6 +15,7 @@ import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.offload.ShizukuManager
 import io.github.nanomuse.hands.pairing.HandsWireless
 import io.github.nanomuse.cloud.NanoMuseCloud
+import io.github.nanomuse.shell.SharedShell
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +41,8 @@ object Hands {
     private const val KEY_ENABLED = "hands.enabled"
     private const val KEY_BACKGROUND = "hands.background_screen"
     private const val KEY_MODEL = "hands.model_entry"
+    private const val KEY_VIRTUAL_SCREEN = "hands.virtual_screen"
+    private const val KEY_PIP_INPUT = "hands.pip_input"
     const val DEEP_LINK = "minis://settings/hands"
     const val MIN_SDK = Build.VERSION_CODES.R
     const val BACKGROUND_MIN_SDK = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -57,6 +61,38 @@ object Hands {
     @Synchronized
     fun setBackgroundScreen(context: Context, on: Boolean) {
         if (!active.value) prefs(context).edit().putBoolean(KEY_BACKGROUND, on).apply()
+    }
+
+    fun virtualScreenEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_VIRTUAL_SCREEN, true)
+    fun setVirtualScreenEnabled(context: Context, on: Boolean) { prefs(context).edit().putBoolean(KEY_VIRTUAL_SCREEN, on).apply() }
+
+    fun virtualScreenEnabledFlow(context: Context): Flow<Boolean> = callbackFlow {
+        val p = prefs(context.applicationContext)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_VIRTUAL_SCREEN) trySend(p.getBoolean(KEY_VIRTUAL_SCREEN, true))
+        }
+        p.registerOnSharedPreferenceChangeListener(listener)
+        trySend(p.getBoolean(KEY_VIRTUAL_SCREEN, true))
+        awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    /**
+     * Let the person tap, swipe and go back on the expanded preview window itself, without moving
+     * the app to the main screen. Off by default; when enabled, the first touch on the expanded
+     * preview asks to take over, waits for the current action to finish, and pauses the agent
+     * until control is handed back or the preview collapses.
+     */
+    fun pipInputEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_PIP_INPUT, false)
+    fun setPipInputEnabled(context: Context, on: Boolean) { prefs(context).edit().putBoolean(KEY_PIP_INPUT, on).apply() }
+
+    fun pipInputEnabledFlow(context: Context): Flow<Boolean> = callbackFlow {
+        val p = prefs(context.applicationContext)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_PIP_INPUT) trySend(p.getBoolean(KEY_PIP_INPUT, false))
+        }
+        p.registerOnSharedPreferenceChangeListener(listener)
+        trySend(p.getBoolean(KEY_PIP_INPUT, false))
+        awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     /** The switch as a flow: the current value, then every change, wherever it is made. */
@@ -84,6 +120,8 @@ object Hands {
         val serviceOn: Boolean,
         val overlayOk: Boolean,
         val model: ScreenModel?,
+        val keyboardEnhanced: Boolean = false,
+        val virtualScreenReady: Boolean = false,
         val backgroundScreen: Boolean,
         val backgroundAndroidOk: Boolean,
         val secondaryDisplays: Boolean,
@@ -112,6 +150,8 @@ object Hands {
         serviceOn = MinisAccessibilityService.getInstance() != null,
         overlayOk = Settings.canDrawOverlays(context),
         model = screenModel(context),
+        keyboardEnhanced = AdbKeyboardHelper.isAvailable(context),
+        virtualScreenReady = SharedShell.isReady(),
         backgroundScreen = backgroundScreen(context),
         backgroundAndroidOk = Build.VERSION.SDK_INT >= BACKGROUND_MIN_SDK,
         secondaryDisplays = context.packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS),
@@ -229,6 +269,11 @@ object Hands {
     private val _active = MutableStateFlow(false)
     val active: StateFlow<Boolean> = _active.asStateFlow()
     internal fun setActive(on: Boolean) { _active.value = on }
+
+    /** 实时虚拟屏画面 (宽 <= 360)，供悬浮胶囊小窗及应用内画中画观察。 */
+    private val _liveFrames = MutableStateFlow<Bitmap?>(null)
+    val liveFrames: StateFlow<Bitmap?> = _liveFrames.asStateFlow()
+    internal fun setLiveFrames(frame: Bitmap?) { _liveFrames.value = frame }
 
     /**
      * Takes the hands for a run: true when they were free, false when another run holds them.

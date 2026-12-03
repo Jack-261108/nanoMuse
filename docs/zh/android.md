@@ -33,7 +33,7 @@
 
 **未明确选择时的顺序**。 对话在登录后使用中继推荐模型，未登录则使用第一个自有服务商。屏幕、图片、视频先使用自有对话服务商支持的对应能力及目录默认模型；否则使用登录后中继实际菜单提供的对应模型；再否则选第一个支持该能力的自有服务商。1.0.10 可在 [Cloud 网页](cloud.md)使用托管文生图和人物视频。显式选择始终优先，Cloud 不会覆盖。自有模型失败时不会自行切换，已登录用户的错误卡片会提供「这次改用 nanoMuse Cloud」，点击后只用中继对话模型重跑当前对话或屏幕请求，不修改设置。图片和视频失败没有 Cloud 重试，须修复或更换自己的媒体服务商。
 
-**使用自己部署的中继**。 默认登录 nanoMuse Cloud，也可在登录表单下选「使用其他服务器」，填写自建中继地址，见 [cloud.md](cloud.md) 和 `cloud/docker-compose.yml`。「检查」会请求 `/healthz` 并显示版本，「使用这个服务器」保存地址，重启后仍有效。自有网络之外必须使用 `https://`；局域网可用明文 `http://`，判断规则与模型地址相同：先解析私有地址，或识别 `localhost`、无点主机名，以及 `.local`、`.lan`、`.home`、`.internal`、`.home.arpa`、`.localdomain`、`.ts.net` 后缀。设置 → 账号 会显示「服务器：`<host>`」和「更改」。更改前会退出登录，因为当前 key 只属于签发它的服务器。登录、hub、同步、用量、模型菜单等账号请求都会发往选定地址。
+**使用自己部署的中继**。 默认登录 nanoMuse Cloud，也可在登录表单下选「使用其他服务器」，填写自建中继地址，见 [cloud.md](cloud.md) 和 `cloud/docker-compose.yml`。「检查」会请求 `/healthz` 并显示版本，「使用这个服务器」保存地址，重启后仍有效。中继地址允许直接输入明文 `http://`（公网和内网地址均可）。设置 → 账号 会显示「服务器：`<host>`」和「更改」。更改前会退出登录，因为当前 key 只属于签发它的服务器。登录、hub、同步、用量、模型菜单等账号请求都会发往选定地址。
 
 ## 在手机上关注公开来源
 
@@ -84,6 +84,7 @@ Shell 进度更新若把较长内容改为较短文字，会保留未被覆盖�
 | **账号**（`ui/cloud/`） | 查看当前账号、密码、持有登录 key 的设备，以及按类型、模型分类的用量，并管理退出。额度耗尽或已用超过 80 % 时，账号页和失败轮次会列出自有 key、已付费套餐、邀请三类方式。服务商按地区排列：中国大陆优先百炼，依据简体中文界面、手机号登录或中继地区信息判断，其他地区优先 OpenRouter、OpenAI，各有能力说明。套餐包括 ChatGPT、Claude、Kimi、OpenRouter，详见[自己的 key](#your-own-key)。手机只显示和同步当前账号聊天。0.1.40 起，无论是否同步，每个聊天都有归属。退出时「在这台设备上保留这个账号的聊天」默认关，关闭会移除账号聊天、记忆、动态、目标、例程和形象，开启则单独保存，等待重新登录。删除账号会全部删除；`401 bad_key` 按保留处理，并在登录页持续提示；只有 `401 account_deleted` 直接删除。未登录时只显示未登录期间创建的聊天，见 [sync.md](sync.md)。 |
 | **接手浏览器**（`browser/`） | 登录、验证码、付款、人机验证等必须你亲自完成时，`browser_use` 的 `hand_over` 会在浏览器面板打开智能体原标签页，保留同一 WebView 和会话，智能体暂停。输入框上方「轮到你了」卡片说明所需操作，提供「打开页面」「完成，继续」，浏览器面板显示相同提示、按钮。工具等待「完成」，最长十五分钟，随后从页面现状继续。实现为 `io.github.nanomuse.browser.BrowserHandOver`。 |
 | **连接器**（`connectors/`、`ui/connectors/`） | 用于接入 Notion、Linear、GitHub、GitLab、Slack、Stripe、Miro 等服务。复用桌面版 76 个远程 MCP 服务器目录，打包为 `assets/nanomuse/connectors.json`。设置统一入口为「连接器」，页面末尾「你自己的服务器」进入上游 MCP 编辑器，可按地址、命令或导入 JSON 管理。公开服务点选即可加入，需要 key 则填写，OAuth 服务执行发现、动态客户端注册、Custom Tab 内 PKCE 验证。令牌写入条目 `Authorization` 头供沙箱 MCP 客户端使用，启动时刷新。GitHub、Slack、Discord、HubSpot、Render、Bitrise、PagerDuty、Box 等不支持动态注册的服务标记 `clientIdRequired`，需要你在厂商开发页创建 OAuth client ID，并按服务商要求填写 client secret，面板会显示并允许复制 App 回调地址。连接结果是相同 id 的 MCP 条目，也可在自有服务器编辑器管理。连接清单经中继 profile 共享给其他设备，只含 id、名称、地址、认证方式、来源设备、时间，不含令牌。页面「在你的其他设备上」显示如「已在 <device> 上连接，在这里登录即可在这台手机上使用」，点开同一配置面板。 |
+| **邮箱**（`email/`、`ui/connectors/EmailConnectorScreen.kt`） | 手机上的智能体自己的邮箱：设置 → 连接器 → 邮箱维护一个列表，每个邮箱有独立的启停开关、名称、地址、授权码或应用专用密码（QQ 邮箱、163 和 126 要授权码，Gmail 要应用专用密码）、IMAP/SMTP 服务器（IMAP 支持 993 隐式 TLS 与 143 STARTTLS，SMTP 支持 587 STARTTLS 与 465 隐式 TLS），以及 QQ、腾讯企业邮、163、126、阿里邮箱、阿里企业邮、飞书邮箱、新浪、Gmail、Outlook、iCloud、Yahoo 和 Fastmail 预设；服务器栏为空时输入邮箱地址会按域名自动填入。每个授权码或 OAuth 令牌只进 EncryptedSharedPreferences，加密存储不可用时页面会明说并拒绝保存。Outlook 和 Microsoft 365 改用 Microsoft 登录：App 自带 nanoMuse 的 Azure 应用，直接点「使用 Microsoft 登录」，不保存密码或授权码，遇到代理或 VPN 拦截本地回调时会给出粘贴回调地址的输入框（`OAuthCallbackRescue`）。也可以把预填的应用程序（客户端）ID 换成自己的 Azure 应用，这时那个应用要在「移动和桌面应用程序」里添加重定向地址 `http://localhost:38765`。点「保存并测试」会真的登录 IMAP 和 SMTP，只有通过才打开那个邮箱。两个工具的契约与运行时一致，并多一个可选参数 `account`（名称或地址）：读信不传就用第一个邮箱，连接多个邮箱时发信必须传。`read_emails` 返回最新邮件的 UID、发件人、收件人、日期、主题、附件摘要和正文，抹掉验证码和密码重置链接，通过 `LIST` 与 RFC 6154 标记自动匹配常见文件夹别名（`Sent`、`Drafts`、`Trash`、`Junk`、`Archive` 及中文名称），服务器拒绝 UTF-8 搜索或未匹配 Base64 编码内容时回退扫描近期邮件，支持 `list_folders=true` 列出文件夹，也支持传 `uid` 读取单封完整邮件。`send_email` 支持 `to`、`cc`、`bcc` 与可选的 `reply_to_uid`（自动填入 `In-Reply-To` 与 `References` 回复线程），生成标准 `Message-ID`，并在审批卡片上列出包括抄送与密送在内的收件人和正文，「总是允许」严格绑定到这组收件人。直连 socket，不走 HTTP 代理，VPN 仍然生效。通过 SMTP 发出的邮件不会写进 QQ 的「已发送」。MCP 页也会用一行「内置」列出它，因为大家会在那里找已连接的服务；但它不是 MCP 服务器，不能在那里编辑。对话自己的「会话中的 MCP」面板也会列出它，并带一个开关，可以在这个对话里关掉全部邮箱工具而不影响其他对话。 |
 | **聊天中的进度** | 智能体工作时，形象下方说明当前步骤，例如「nanoMuse 正在用 Shell」「正在写回复」「在做了：订餐桌」，不写情绪。0.1.37 起，工具标签、电脑面板、浮动步骤条默认开启，可在 设置 → 外观 →「显示智能体的步骤」关闭。完成后标签显示如「nanoMuse 用过 Shell · 完成」，点 ×、滑动或返回均可关闭面板。 |
 
 默认情况下，聊天、胶囊导航栏、菜单、抽屉使用统一底色，深色为纯黑，浅色为纯白。用户消息在深色模式为白底黑字，浅色模式为黑底白字。智能体消息使用稍有区分的底色 `#1C1C1E` / `#F2F2F7`。发送和「回到最新」按钮在深色模式为白底黑箭头，浅色反向。除链接外，聊天不使用蓝色。顶栏采用渐隐层，内容滚过时融入背景，翻看旧消息时顶部再加一层渐隐。配色由 `scripts/rebrand.py` 写入上游 `com/openminis/app/ui/theme/ChatColors.kt`。
@@ -103,6 +104,38 @@ Shell 进度更新若把较长内容改为较短文字，会保留未被覆盖�
 
 设置 → 外观 中，「聊天输入」「消息文本」「应用基础」的字号名称按 App 当前语言显示。
 
+
+### 停止屏幕任务 {#stopping-a-screen-task}
+
+按悬浮胶囊上的**停止**可以结束屏幕任务，手指按下时就会响应。点击、长按和滑动期间，
+胶囊始终可以触摸。主屏手势会经过胶囊时，胶囊会先移出整条手势路径；如果没有安全位置，
+操作器会拒绝这次手势，保留停止按钮。
+
+停止会取消模型等待，阻止尚未开始的手势和双击的第二次点击。已经交给 Android 的手势仍可能
+完成。模型超时仍按失败重试，不会被记成用户停止。
+
+### 后台屏幕与助手 {#background-screen-and-helper}
+
+后台屏幕控制需要 Android 12 及以上版本和兼容的特权助手，Android 11 仍可使用主屏控制。
+在手的设置页中，可以通过 Shizuku、已配对的无线调试、root 或手动 ADB 命令启动助手。
+收到有效的助手连接后，页面才会显示就绪。助手会检查设备的显示、任务和输入能力；
+设备不支持或连接失败时，后台任务会说明原因并结束。要使用主屏，请自行关闭后台模式。
+
+没有指定应用的任务会先向智能体提供已安装应用列表，打开应用后才能点击或输入。
+输入框和按钮文字只从选定的屏幕读取。粘贴后，操作器会读取输入框确认文字；无法确认时，
+会报告未确认，不会重复粘贴。操作期间你新复制的内容不会被剪贴板恢复覆盖。
+
+遇到付款或其他需要你处理的步骤时，操作器把任务移到主屏等待。你点继续后，它会把任务
+移回后台并重新观察画面，再决定下一步。继续不会重放原点击，也不代表付款成功。
+移到主屏或移回后台失败时，屏幕操作会停止。
+
+任务结束后，助手恢复自己修改过的音频设置；再次打开保留的任务时会重新静音。App 意外
+退出时，助手先关闭正在后台操作的屏幕任务，再恢复音频和剪贴板。其他应用间接打开的
+应用，在被检测到并静音前仍可能短暂出声。
+
+助手意外退出后会进行有限次数的重连。点**停止助手进程**后，自动重启和无障碍自愈会停止，
+直到你再次启动。**忘记配对**会先撤销恢复功能的权限；有权限无法撤销时，页面会提示重试
+清理，密钥仅保留用于清理，自动恢复保持关闭。清理成功后才会删除密钥。
 
 ## 自己的 key {#your-own-key}
 
@@ -174,7 +207,7 @@ API key、账号 key 和设置 → 网络 的代理密码都使用 `EncryptedSha
 
 「手」需要无障碍服务和悬浮窗权限，均可选，可在同一页面撤销。首次引导的手页面与登录页一样，在 App 标志下请求权限。发送步骤，例如点「发送」或在聊天框按回车，要逐次审批；「本次对话」授权也仅限原先指定 App 或地址。其他设备通过 hub 的 `shell`、`files`、`open`、`screen` 等操作手机前，须由持机者允许一次或对该设备总是允许，授权可在「权限」撤销。
 
-远端设备及智能体提供的文件路径，包括 hub `files`、`nanomuse-media`、`nanomuse-pc put`，均由 `io.github.nanomuse.sandbox.SandboxPaths` 限定在沙箱内解析。`..` 或指向 rootfs 外的符号链接无法越界访问 App 私有文件。只有自有网络地址可用明文 `http://`：私有网段 `10/8`、`172.16/12`、`192.168/16`、Tailscale 的 `100.64/10`、链路本地地址、IPv6 ULA、`localhost`、无点名称，以及 `.local`、`.lan`、`.home`、`.internal`、`.home.arpa`、`.localdomain`、`.ts.net` 后缀。其他地址在服务商 URL 字段会被 `io.github.nanomuse.net.LanOnly` 拒绝。先解析再判断，因此 `10.foo.example.com` 不会被误判为私网地址。自建中继也用同一规则；nanoMuse Cloud 和到它的 hub 连接只使用 TLS 加密。App 内 WebView 不向其他 App 导出。服务商语音输入只在录音时开启麦克风，停止或取消会立即关闭录音器，取消的音频直接丢弃，不发送给服务商。
+远端设备及智能体提供的文件路径，包括 hub `files`、`nanomuse-media`、`nanomuse-pc put`，均由 `io.github.nanomuse.sandbox.SandboxPaths` 限定在沙箱内解析。`..` 或指向 rootfs 外的符号链接无法越界访问 App 私有文件。对于自建中继，App 允许直接输入明文 `http://`（公网和内网地址均可）；nanoMuse Cloud 和到它的 hub 连接只使用 TLS 加密。服务商 URL 字段同样允许直接输入明文 `http://`。App 内 WebView 不向其他 App 导出。服务商语音输入只在录音时开启麦克风，停止或取消会立即关闭录音器，取消的音频直接丢弃，不发送给服务商。
 
 **请求记录还包括哪些来源信息**。 中继 0.31 起，Cloud 请求除设备和对话 id 外，还通过 `X-NanoMuse-Run` 标明发起者：用户、定时任务、动态例程、目标检查或其他设备的 hub 任务；注明对话轮次序号、轮内模型调用序号、屏幕任务运行与步骤，以及 `X-NanoMuse-Platform: android`。自有 key 轮次上传时也包含相同字段，见 [cloud.md](cloud.md#provenance)。`io.github.nanomuse.cloud.Provenance` 从聊天协程读取，保证输入、重试、例程、hub 任务、手操作采用统一来源格式。登录时还通过 `POST /v1/events` 和 `io.github.nanomuse.cloud.ClientEvents` 上报每轮附近的事件：shell、浏览器点击、屏幕步骤的风险判定和审批结果，手的各步骤及结束情况，手动停止或错误，以及最新回复下的赞踩。用户点停止后会问「为什么停下来？」，提供五个单词选项和「跳过」，例程与其他设备发起的轮次不问。报告仅含工具种类、风险级别、回答者、等待时间等代码与数字，不含命令、网页、屏幕或对话文字，见 [cloud.md](cloud.md#client-events)。「数据控制」删除轮次时会一并删除这些事件。
 
@@ -269,6 +302,47 @@ Gradle 会在 Ubuntu 的 `$HOME/.android/debug.keystore` 创建 debug 签名密�
 示例数值是可选的堆内存上限，不是最低需求。应按 WSL 实际可用内存调整，并为其他进程预留空间。
 
 
+### 后台屏幕真机回归 {#background-screen-device-regression}
+
+使用 Android 12 及以上版本的 arm64 真机，通过 ADB 连接，保持手机解锁，并确保没有手的任务
+正在运行。完成上面的原生依赖构建后，在 `android/src/android` 目录运行以下命令，构建并安装
+主 APK 和测试 APK：
+
+```bash
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain --no-daemon
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+打开 nanoMuse，并在 Android 设置中启用它的无障碍服务。测试前先停止 Android CLI 的交互
+服务，释放它可能占用的 UiAutomation 连接，否则测试运行器无法获取连接。只运行指定测试类：
+
+```bash
+adb shell am force-stop com.android.cli.interact.instrumentation
+adb shell am instrument -w \
+  -e class io.github.nanomuse.hands.BackgroundScreenDeviceTest \
+  io.github.nanomuse.app.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+测试只操作测试 APK 内的本地页面，检查助手连接、后台屏幕与输入、剪贴板内容读回、模拟付款
+接管、保留任务的复用、音频恢复和助手停止。测试不调用模型，也不进行真实付款。输出会逐项
+报告结果；剪贴板项显示 `SKIP` 表示该项未验证。测试会清理自己的屏幕任务，并停止助手。
+之后需要继续使用后台屏幕控制时，在手的设置页重新启动助手。
+
+设备无法应用静音设置时，可以在相同前置条件下单独运行下面的兼容性测试。它检查在无法静音时后台启动
+和重启仍可降级放行并返回未静音状态、正常创建虚拟屏任务、保留主屏任务与原音频模式，并释放虚拟屏和助手：
+
+```bash
+adb shell am force-stop com.android.cli.interact.instrumentation
+adb shell am instrument -w \
+  -e class io.github.nanomuse.hands.BackgroundScreenAudioCompatibilityDeviceTest \
+  io.github.nanomuse.app.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+如果静音生效，测试会恢复原音频模式并报告跳过。测试通过表示无法静音设备上的降级启动行为
+符合预期，不代表完整后台屏幕回归通过。这个用例也只使用本地测试页面，不调用模型或付款，
+结束后助手保持停止。
+
 ## 发布 {#releases}
 
 修改 `android/` 后，`.github/workflows/android.yml` 会构建 debug APK，对应「debug APK · arm64-v8a」检查。发布使用 `scripts/release-apk.sh <version>`：核对 `rebrand.py`、Gradle 版本，用 release 密钥构建 `:app:assembleRelease`，输出 `dist/nanoMuse-<version>-arm64.apk` 及 `.sha256`。带 `--publish` 时创建 `v<version>` 标签，并将两文件与 `docs/releases/v<version>.md` 说明发布到 GitHub release。工作区未提交干净或当前提交不在 `main` 时拒绝发布。release 不上传 debug 签名 APK，因为正式签名版本无法覆盖它。`versionName` 必须与标签及 Python 包版本一样保持一致。
@@ -294,6 +368,7 @@ Gradle 会在 Ubuntu 的 `$HOME/.android/debug.keystore` 创建 debug 签名密�
 | `ui/coding/` | 提供电脑编程助手的手机界面。 |
 | `backup/` | 在上游 设置 → 备份与恢复（`minis://settings/backup`）扩展备份。「对话里的文件」默认开启，关闭后只导出消息，文件以墓碑记录即仅有条目、无实际内容的方式列入，各其他类别不变，可将 1.5 GB 包缩成几 MB，适配限制上传大小的服务器，见 [#561](https://github.com/nano-muse/nanoMuse/issues/561)。`BackupHints` 将目标 `413` 解释为服务器上传上限。沙箱 `nanomuse-backup run` 使用页面保存的选项和全部启用目标执行一次备份，`BackupRun` 写入历史，`status`、`history`、`choices` 可读取，便于定时任务备份。加密开启时拒绝命令行备份，因为口令只在页面输入、不进入 shell；未启用目标时也拒绝，见 [#560](https://github.com/nano-muse/nanoMuse/issues/560)。 |
 | `connectors/`、`ui/connectors/` | `ConnectorsCatalogue` 读取连接器资源目录；`McpAuthDiscovery` 发现授权及注册；`Connectors` 连接、刷新令牌；`SharedConnectors` 发布本机连接清单到 profile 并读取其他设备清单。另提供 设置 → 连接器 页面。 |
+| `email/`、`ui/connectors/EmailConnectorScreen.kt` | 原生邮箱：`EmailStore` 管普通设置和加密存储里的授权码，`ImapClient` / `SmtpClient` 是协议子集、TLS 和 30 秒超时，`Mime` 用 Apache MIME4J 解析并构造邮件，`EmailScrub` 抹掉验证码和重置链接，`EmailConnector` 负责读、发和测试，`EmailTools` 提供 `read_emails` / `send_email`，最后是设置页。 |
 | `ui/cloud/` | 提供登录页、账号页和设备设置。 |
 | `res/values*/nm_strings.xml` | 保存 nanoMuse 全部界面文字，共十七种语言：英语、简体中文、繁體中文、德语、西班牙语、菲律宾语、法语、印尼语、日语、韩语、马来语、波兰语、巴西葡萄牙语、罗马尼亚语、俄语、泰语、土耳其语。各文件键保持一致，英语中标记 `translatable="false"` 的中继地址示例、`nanoMuse Cloud` 产品名除外。缺少翻译时使用英语。 |
 

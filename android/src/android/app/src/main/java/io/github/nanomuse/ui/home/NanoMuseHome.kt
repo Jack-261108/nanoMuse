@@ -358,13 +358,31 @@ fun NanoMuseHome(
         scope.launch { drawerState.open() }
     }
     fun closeDrawer() = scope.launch { drawerState.close() }
+    fun navigateFromDrawer(route: String) {
+        navController.safeNavigate(route)
+        scope.launch {
+            kotlinx.coroutines.delay(350L)
+            drawerState.snapTo(DrawerValue.Closed)
+        }
+    }
 
-    // Back: close the drawer → leave a non-chat tab → leave a side chat → (system) leave the app.
+    // Back: close the drawer → leave a non-chat tab → leave a device chat → leave a side chat → double press to leave the app.
     val homeShown = phase == HomePhase.HOME
     BackHandler(enabled = homeShown && drawerState.isOpen) { closeDrawer() }
     BackHandler(enabled = homeShown && !drawerState.isOpen && tab != HomeTab.CHAT) { tab = HomeTab.CHAT }
     BackHandler(enabled = homeShown && !drawerState.isOpen && tab == HomeTab.CHAT && deviceChatId != null) { deviceChatId = null }
     BackHandler(enabled = homeShown && !drawerState.isOpen && tab == HomeTab.CHAT && deviceChatId == null && !isMainChat && mainSessionId != null) { showMain() }
+    var lastBackPressMs by remember { mutableStateOf(0L) }
+    val isRootChat = homeShown && !drawerState.isOpen && tab == HomeTab.CHAT && deviceChatId == null && (isMainChat || mainSessionId == null)
+    BackHandler(enabled = isRootChat) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressMs < 2000L) {
+            (context as? android.app.Activity)?.finish()
+        } else {
+            lastBackPressMs = now
+            Toast.makeText(context, R.string.nm_press_back_again_to_exit, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // The drawer + tab shell, as a local composable so it can share every piece of state above
     // and still be one branch of the phase switch below.
@@ -390,12 +408,12 @@ fun NanoMuseHome(
                     onOpenSession = { id -> closeDrawer(); showSession(id) },
                     onOpenDeviceChat = { id -> closeDrawer(); showDeviceConversation(id) },
                     onNewChat = { closeDrawer(); newChatPickerOpen = true },
-                    onAllChats = { closeDrawer(); navController.safeNavigate(ROUTE_ALL_CHATS) },
-                    onSettings = { closeDrawer(); navController.safeNavigate(Routes.SETTINGS) },
+                    onAllChats = { navigateFromDrawer(ROUTE_ALL_CHATS) },
+                    onSettings = { navigateFromDrawer(Routes.SETTINGS) },
                     onSetMain = { id -> MainChat.set(context, id); closeDrawer(); showSession(id) },
-                    onSystemFiles = { closeDrawer(); navController.safeNavigate(io.github.nanomuse.ui.sysfiles.ROUTE_SYSTEM_FILES) },
-                    onDevices = { closeDrawer(); navController.safeNavigate(io.github.nanomuse.ui.cloud.ROUTE_CLOUD_ACCOUNT) },
-                    onCoding = { closeDrawer(); navController.safeNavigate(io.github.nanomuse.ui.coding.ROUTE_CODING) },
+                    onSystemFiles = { navigateFromDrawer(io.github.nanomuse.ui.sysfiles.ROUTE_SYSTEM_FILES) },
+                    onDevices = { navigateFromDrawer(io.github.nanomuse.ui.cloud.ROUTE_CLOUD_ACCOUNT) },
+                    onCoding = { navigateFromDrawer(io.github.nanomuse.ui.coding.ROUTE_CODING) },
                 )
             }
         },

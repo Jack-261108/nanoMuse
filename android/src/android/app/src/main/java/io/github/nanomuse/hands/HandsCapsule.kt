@@ -1,6 +1,7 @@
 package io.github.nanomuse.hands
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -24,6 +25,7 @@ import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.VelocityTracker
 import android.view.WindowManager
+import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -33,9 +35,20 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import com.openminis.app.R
 import com.openminis.app.logging.AppLogger
 import io.github.nanomuse.avatar.AvatarStore
+import io.github.nanomuse.display.frameAspectRatio
+import io.github.nanomuse.display.previewFrames
+import io.github.nanomuse.display.sameFrame
 import io.github.nanomuse.ui.avatar.AgentMood
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground runs use the capsule over the operated app: the face in a slowly turning
@@ -47,17 +60,15 @@ import java.util.concurrent.TimeUnit
  *
  * The capsule hides itself for the instant a screenshot is taken ([hideForCapture]), so the
  * screen model never sees it and cannot tap its own Stop button. The model still cannot see
- * what is under it, so a gesture it asks for may land where the capsule is: for the length of
- * every injected gesture the window lets touches through ([passThrough]), and when the target
- * is under the capsule it first moves to the other end of the screen ([dodge]) so the ring
- * drawn there ([stage]) can be seen.
+ * what is under it, so [withGesture] moves the capsule clear of the whole gesture path first.
+ * The window stays touchable throughout the gesture so the person can always press Stop.
  *
  * The [stage] — the glow along the edges and the ring at the point about to be tapped — is a
  * second, full-screen window that never takes a touch, added first so the capsule stays on top.
  */
 class HandsCapsule(private val context: Context, showStage: Boolean = true) {
-    private val main = Handler(Looper.getMainLooper())
-    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    private val wm by lazy { context.getSystemService(Context.WINDOW_SERVICE) as WindowManager }
     private val backgroundPreview = !showStage
     private var root: LinearLayout? = null
     private var params: WindowManager.LayoutParams? = null
@@ -67,8 +78,26 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
     private var openBtn: TextView? = null
     private var allowBtn: TextView? = null
     private var denyBtn: TextView? = null
+    private var stopBtn: TextView? = null
     private var ring: RingView? = null
     private var bars: BarsView? = null
+    private val stopRequested = AtomicBoolean(false)
+    private var gestureInProgress = false // main thread only; prevents dragging into the stroke
+    private var preparedScreen: HandsGesturePlacement.Box? = null
+    private var preparedBounds: HandsGesturePlacement.Box? = null
+
+    // ── Virtual screen preview (Mika-style PiP Window) ──
+    private var previewToggleBtn: TextView? = null
+    private var pipWindow: HandsPipWindow? = null
+    private var pipInput: PipInput? = null
+    private var pipVisible: Boolean = true
+    private var isVirtualScreen: Boolean = false
+    private var previewJob: Job? = null
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var audioNotice: String? = null
+    private var lastWorkingDetail: String? = null
+
+    // ── Background screen preview (upstream) ──
     private var pane: HandsPreviewPanel? = null
     private var togglePreview: TextView? = null
     private var pauseButton: TextView? = null
@@ -89,7 +118,6 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
         togglePreview?.setText(R.string.nm_hands_preview_show)
     }
 
-
     /** What the hands draw on the screen while they work. */
     val stage = if (showStage) HandsStage(context) else null
 
@@ -101,6 +129,26 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
     var onDeny: (() -> Unit)? = null
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), context.resources.displayMetrics).toInt()
+
+    /** Immediate visual feedback when Stop is tapped or requested. */
+    fun stopping() {
+        stopRequested.set(true)
+        onMain {
+            stage?.clear()
+            ring?.turning(false)
+            bars?.stop()
+            bars?.visibility = View.GONE
+            titleView?.text = context.getString(R.string.nm_hands_stop)
+            detailView?.text = ""
+            continueBtn?.visibility = View.GONE
+            openBtn?.visibility = View.GONE
+            allowBtn?.visibility = View.GONE
+            denyBtn?.visibility = View.GONE
+            previewToggleBtn?.visibility = View.GONE
+            stopBtn?.isEnabled = false
+            stopBtn?.alpha = 0.5f
+        }
+    }
 
     /** A background task must expose Stop before it launches its app. */
     fun showBeforeBackgroundRun(): Boolean {
@@ -114,6 +162,7 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
 
     /** Shows (or updates) the working state. */
     fun working(step: Int, detail: String) = onMain {
+        if (stopRequested.get()) return@onMain
         ensure()
         stage?.mood(HandsStage.Mood.WORKING)
         togglePreview?.visibility = View.VISIBLE
@@ -122,33 +171,53 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
         phoneButton?.isEnabled = canHandOff()
         ring?.turning(!paused)
         bars?.visibility = if (paused) View.GONE else View.VISIBLE
+        lastWorkingDetail = detail
         workingTitle = if (step > 0) context.getString(R.string.nm_hands_step, step)
-        else context.getString(R.string.nm_hands_background_screen)
+        else if (backgroundPreview) context.getString(R.string.nm_hands_background_screen)
+        else context.getString(R.string.nm_hands_step, step)
         titleView?.text = if (paused) context.getString(R.string.nm_goal_status_paused) else workingTitle
-        detailView?.text = detail
+        detailView?.text = audioNotice?.let { "$detail\n$it" } ?: detail
         continueBtn?.visibility = View.GONE
         openBtn?.visibility = View.GONE
         allowBtn?.visibility = View.GONE
         denyBtn?.visibility = View.GONE
+        pipWindow?.setNeedsYou(false)
         if (backgroundPreview) {
             pane?.expanded(true)
             controls?.visibility = View.VISIBLE
         }
     }
 
+    /** 记录设备不支持静音时的提示，工作态胶囊第二行持续展示，直到本轮结束。 */
+    fun setAudioNotice(notice: String?) = onMain {
+        audioNotice = notice
+        if (!stopRequested.get() && continueBtn?.visibility != View.VISIBLE &&
+            openBtn?.visibility != View.VISIBLE && allowBtn?.visibility != View.VISIBLE
+        ) {
+            lastWorkingDetail?.let { detail ->
+                detailView?.text = notice?.let { "$detail\n$it" } ?: detail
+            }
+        }
+    }
+
     /** The hands wait for the user to do something on the phone. */
     fun takeOver(reason: String) = onMain {
+        if (stopRequested.get()) return@onMain
         ensure()
+        lastWorkingDetail = null
         stage?.mood(HandsStage.Mood.WAITING)
         stage?.clear()
         ring?.turning(false)
         bars?.visibility = View.GONE
-        titleView?.text = context.getString(R.string.nm_hands_your_turn)
-        detailView?.text = reason.ifBlank { context.getString(R.string.nm_hands_your_turn_detail) }
+        val turnTitle = context.getString(R.string.nm_hands_your_turn)
+        val turnDetail = reason.ifBlank { context.getString(R.string.nm_hands_your_turn_detail) }
+        titleView?.text = turnTitle
+        detailView?.text = turnDetail
         continueBtn?.visibility = View.VISIBLE
         openBtn?.visibility = View.GONE
         allowBtn?.visibility = View.GONE
         denyBtn?.visibility = View.GONE
+        pipWindow?.setNeedsYou(true)
     }
 
     /** An explicit choice before the selected app can replace what the user is doing. */
@@ -169,19 +238,73 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
      * which only the card in the chat can do: then the capsule offers Open instead.
      */
     fun approval(what: String, decidable: Boolean = false) = onMain {
+        if (stopRequested.get()) return@onMain
         ensure()
+        lastWorkingDetail = null
         collapsePreview()
         togglePreview?.visibility = View.GONE
         pauseButton?.isEnabled = false
         stage?.mood(HandsStage.Mood.WAITING)
         ring?.turning(false)
         bars?.visibility = View.GONE
-        titleView?.text = context.getString(R.string.nm_hands_approval_title)
+        val appTitle = context.getString(R.string.nm_hands_approval_title)
+        titleView?.text = appTitle
         detailView?.text = what
         continueBtn?.visibility = View.GONE
         openBtn?.visibility = if (decidable) View.GONE else View.VISIBLE
         allowBtn?.visibility = if (decidable) View.VISIBLE else View.GONE
         denyBtn?.visibility = if (decidable) View.VISIBLE else View.GONE
+        pipWindow?.setNeedsYou(true)
+    }
+
+    /** 订阅后台虚拟屏的实时画面流（限速 <= 5 fps，有变化才推）。 */
+    fun setPreviewFlow(flow: StateFlow<Bitmap?>?) = onMain {
+        if (flow != null && stopRequested.get()) return@onMain
+        previewJob?.cancel()
+        previewJob = null
+        if (flow == null) {
+            isVirtualScreen = false
+            previewToggleBtn?.visibility = View.GONE
+            pipWindow?.hide()
+            pipWindow = null
+            pipInput = null
+            return@onMain
+        }
+        isVirtualScreen = true
+        previewToggleBtn?.visibility = View.VISIBLE
+        previewToggleBtn?.text = context.getString(R.string.nm_hands_preview_collapse)
+        pipVisible = true
+
+        if (pipWindow == null) {
+            pipWindow = HandsPipWindow(context).apply {
+                setPipInput(pipInput)
+                show()
+            }
+        } else {
+            pipWindow?.setVisible(true)
+        }
+
+        previewJob = scope.launch {
+            flow.filterNotNull().previewFrames(same = ::sameFrame).collect { frame ->
+                if (isVirtualScreen && !frame.isRecycled) {
+                    pipWindow?.updateFrame(frame)
+                }
+            }
+        }
+    }
+
+    /** 让展开的小窗把手势注入虚拟屏；null 表示这次运行不提供直接操作。 */
+    fun setPipInput(input: PipInput?) = onMain {
+        pipInput = input
+        pipWindow?.setPipInput(input)
+    }
+
+    private fun togglePip() {
+        if (!isVirtualScreen) return
+        if (pipVisible) pipInput?.handBack()
+        pipVisible = !pipVisible
+        pipWindow?.setVisible(pipVisible)
+        previewToggleBtn?.text = context.getString(if (pipVisible) R.string.nm_hands_preview_collapse else R.string.nm_hands_preview_screen)
     }
 
     fun hide() = onMain {
@@ -190,8 +313,17 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
         windowAnimator = null
         collapsePreview()
         pane = null; controls = null; togglePreview = null; pauseButton = null; phoneButton = null
+        previewJob?.cancel()
+        previewJob = null
+        isVirtualScreen = false
+        audioNotice = null
+        lastWorkingDetail = null
+        pipWindow?.hide()
+        pipWindow = null
+        pipInput = null
         val v = root
-        root = null; params = null; titleView = null; detailView = null; continueBtn = null; openBtn = null; allowBtn = null; denyBtn = null
+        root = null; params = null; titleView = null; detailView = null; continueBtn = null; openBtn = null; allowBtn = null; denyBtn = null; stopBtn = null
+        previewToggleBtn = null
         ring?.turning(false); ring = null
         bars?.stop(); bars = null
         if (v != null) {
@@ -208,6 +340,7 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
         val latch = CountDownLatch(1)
         main.post {
             root?.visibility = View.INVISIBLE
+            pipWindow?.setVisible(false)
             stage?.setVisible(false)
             latch.countDown()
         }
@@ -218,83 +351,125 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
 
     fun restore() = onMain {
         root?.visibility = View.VISIBLE
+        if (pipVisible && isVirtualScreen) {
+            pipWindow?.setVisible(true)
+        }
         stage?.setVisible(true)
     }
 
-    /**
-     * Runs [gesture] with the capsule letting touches through, so an injected tap or swipe that
-     * crosses it reaches the app underneath instead of Stop. Waits for the window manager to
-     * apply the flag before the gesture and puts it back after.
-     */
-    fun <T> passThrough(gesture: () -> T): T {
-        setPassThrough(true)
-        try {
-            return gesture()
-        } finally {
-            setPassThrough(false)
-        }
-    }
-
-    private fun setPassThrough(on: Boolean) {
-        val latch = CountDownLatch(1)
-        main.post {
+    /** Runs on the worker thread. An unsafe or unconfirmed placement rejects the gesture. */
+    fun withGesture(x1: Int, y1: Int, x2: Int, y2: Int, gesture: () -> Boolean): Boolean {
+        if (stopRequested.get() || Thread.currentThread().isInterrupted) return false
+        check(Looper.myLooper() != Looper.getMainLooper()) { "gestures must run off the main thread" }
+        val ready = CountDownLatch(1)
+        val abandoned = AtomicBoolean(false)
+        var safe = false
+        val prepare = Runnable {
+            if (abandoned.get() || stopRequested.get()) {
+                ready.countDown()
+                return@Runnable
+            }
             try {
-                val v = root ?: return@post
-                val p = params ?: return@post
-                val flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                if (flags != p.flags) {
-                    p.flags = flags
+                val v = root
+                val p = params
+                if (v == null || p == null || !v.isAttachedToWindow) {
+                    ready.countDown()
+                    return@Runnable
+                }
+                gestureInProgress = true
+                // Measurements must describe the final touch region, not an entrance animation.
+                v.animate().cancel()
+                v.translationY = 0f
+                v.scaleX = 1f
+                v.scaleY = 1f
+                v.alpha = 1f
+                val screen = availableScreen()
+                val margin = dp(8)
+                val current = boundsOnScreen(v)
+                val next = HandsGesturePlacement.choose(current, screen, x1, y1, x2, y2, margin)
+                if (next == null) {
+                    ready.countDown()
+                    return@Runnable
+                }
+                if (next != current) {
+                    p.gravity = Gravity.TOP or Gravity.LEFT
+                    p.x = next.left
+                    p.y = next.top
                     wm.updateViewLayout(v, p)
                 }
+                // Let relayout and the input region catch up, then check the actual position.
+                v.postOnAnimation {
+                    v.postOnAnimation {
+                        try {
+                            val actual = boundsOnScreen(v)
+                            safe = !abandoned.get() && !stopRequested.get() && root === v &&
+                                v.isAttachedToWindow && v.visibility == View.VISIBLE &&
+                                actual.width > 0 && actual.height > 0 && screen.contains(actual) &&
+                                !HandsGesturePlacement.intersects(actual, x1, y1, x2, y2, margin)
+                            if (safe) {
+                                preparedScreen = screen
+                                preparedBounds = actual
+                            }
+                        } finally {
+                            ready.countDown()
+                        }
+                    }
+                }
             } catch (t: Throwable) {
-                AppLogger.warning(TAG, "pass-through: ${t.message}")
-            } finally {
-                latch.countDown()
+                AppLogger.warning(TAG, "gesture placement: ${t.message}")
+                ready.countDown()
             }
         }
-        latch.await(300, TimeUnit.MILLISECONDS)
-        // The touchable region follows the next relayout.
-        if (on) Thread.sleep(60)
+        try {
+            if (!main.post(prepare) || !ready.await(600, TimeUnit.MILLISECONDS)) return false
+            return safe && !stopRequested.get() && !Thread.currentThread().isInterrupted && gesture()
+        } finally {
+            abandoned.set(true)
+            main.removeCallbacks(prepare)
+            onMain {
+                gestureInProgress = false
+                preparedScreen = null
+                preparedBounds = null
+            }
+        }
     }
 
-    /**
-     * When ([x], [y]) is under the capsule, moves it to the other end of the screen and waits
-     * for the move, so the ring drawn at the target is not hidden behind it. The touch itself
-     * would pass through anyway ([passThrough]).
-     */
-    fun dodge(x: Int, y: Int) {
-        val latch = CountDownLatch(1)
-        var moved = false
-        main.post {
-            try {
-                val v = root ?: return@post
-                val p = params ?: return@post
-                val loc = IntArray(2)
-                v.getLocationOnScreen(loc)
-                val margin = dp(8)
-                val inside = x >= loc[0] - margin && x <= loc[0] + v.width + margin &&
-                    y >= loc[1] - margin && y <= loc[1] + v.height + margin
-                if (!inside) return@post
-                val atTop = p.gravity and Gravity.BOTTOM != Gravity.BOTTOM
-                p.gravity = (if (atTop) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
-                p.y = (if (atTop) navigationBarHeight() else statusBarHeight()) + dp(6)
-                wm.updateViewLayout(v, p)
-                moved = true
-            } catch (t: Throwable) {
-                AppLogger.warning(TAG, "dodge: ${t.message}")
-            } finally {
-                latch.countDown()
-            }
+    /** Rechecked on the main thread just before injection, after the aim animation's wait. */
+    internal fun canDispatchGesture(): Boolean {
+        val v = root ?: return false
+        return gestureInProgress && !stopRequested.get() && v.isAttachedToWindow &&
+            v.visibility == View.VISIBLE && !v.isLayoutRequested &&
+            preparedScreen == availableScreen() && preparedBounds == boundsOnScreen(v)
+    }
+
+    private fun boundsOnScreen(v: View): HandsGesturePlacement.Box {
+        val location = IntArray(2)
+        v.getLocationOnScreen(location)
+        return HandsGesturePlacement.Box(location[0], location[1], location[0] + v.width, location[1] + v.height)
+    }
+
+    private fun availableScreen(): HandsGesturePlacement.Box {
+        val pad = dp(6)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = wm.currentWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+            )
+            return HandsGesturePlacement.Box(
+                insets.left, insets.top + pad,
+                metrics.bounds.width() - insets.right,
+                metrics.bounds.height() - insets.bottom - pad,
+            )
         }
-        latch.await(300, TimeUnit.MILLISECONDS)
-        if (moved) Thread.sleep(120)
+        val dm = context.resources.displayMetrics
+        return HandsGesturePlacement.Box(0, statusBarHeight() + pad, dm.widthPixels, dm.heightPixels - navigationBarHeight() - pad)
     }
 
     // ── building ───────────────────────────────────────────────────────────
 
     private fun onMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) runCatching(block).onFailure { AppLogger.warning(TAG, "capsule: ${it.message}") }
+        val looper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (looper == null || Looper.myLooper() == looper) runCatching(block).onFailure { AppLogger.warning(TAG, "capsule: ${it.message}") }
         else main.post { runCatching(block).onFailure { AppLogger.warning(TAG, "capsule: ${it.message}") } }
     }
 
@@ -322,13 +497,10 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
                     outline.setRoundRect(0, 0, v.width, v.height, radius)
                 }
             }
-            if (!backgroundPreview) {
-                // slides in from the top the way the desktop pill does
-                alpha = 0f
-                translationY = -dp(28).toFloat()
-                scaleX = 0.96f
-                scaleY = 0.96f
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
         val faceBox = FrameLayout(context).apply {
             val s = dp(36)
@@ -367,17 +539,59 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
             maxLines = 2
         }
         texts.addView(title); texts.addView(detail)
+
+        val previewBtn = TextView(context).apply {
+            text = context.getString(if (pipVisible) R.string.nm_hands_preview_collapse else R.string.nm_hands_preview_screen)
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(0x33FFFFFF)
+                setStroke(dp(1), 0x4DFFFFFF)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(6) }
+            visibility = if (isVirtualScreen) View.VISIBLE else View.GONE
+            setOnClickListener { togglePip() }
+        }
+
         val cont = button(context.getString(R.string.nm_hands_continue), ACCENT) { onContinue?.invoke() }.apply { visibility = View.GONE }
         val open = button(context.getString(R.string.nm_hands_open), ACCENT) { onOpenApp?.invoke() }.apply { visibility = View.GONE }
         val allow = button(context.getString(R.string.nm_hands_allow_once), ACCENT) { onAllow?.invoke() }.apply { visibility = View.GONE }
         val deny = button(context.getString(R.string.nm_hands_deny), STOP_RED) { onDeny?.invoke() }.apply { visibility = View.GONE }
-        val stop = button(context.getString(R.string.nm_hands_stop), STOP_RED) { onStop?.invoke() }
-        if (!backgroundPreview) {
-            pill.addView(faceBox)
-            pill.addView(barsView)
+        val stop = button(context.getString(R.string.nm_hands_stop), STOP_RED) {
+            stopping()
+            onStop?.invoke()
+        }.apply {
+            minWidth = dp(48)
+            minHeight = dp(48)
+            // Stop on down: another injected stroke must not cancel the user's pending up.
+            setOnTouchListener { v, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && v.isEnabled) v.performClick()
+                true
+            }
         }
-        pill.addView(texts)
-        val panelRoot = if (backgroundPreview) {
+        stopBtn = stop
+
+        val rootLayout = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            alpha = 0f
+            translationY = -dp(28).toFloat()
+            scaleX = 0.96f
+            scaleY = 0.96f
+        }
+
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val dm = context.resources.displayMetrics
+        val backgroundWidth = minOf(dm.widthPixels - dp(24), dp(220))
+        val windowRoot: LinearLayout
+        if (backgroundPreview) {
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
@@ -412,6 +626,7 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
             togglePreview = null
             pauseButton = pause
             phoneButton = phone
+            pill.addView(texts)
             pill.addView(stop)
             decisions.addView(cont)
             decisions.addView(open)
@@ -421,25 +636,26 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
             actions.addView(phone)
             container.addView(pill)
             container.addView(decisions)
-            val height = minOf((context.resources.displayMetrics.heightPixels * 0.38f).toInt(), dp(320))
+            val height = minOf((dm.heightPixels * 0.38f).toInt(), dp(320))
             container.addView(preview, LinearLayout.LayoutParams(-1, height))
             container.addView(actions)
-            container
-        } else pill
-        if (!backgroundPreview) {
+            windowRoot = container
+        } else {
+            pill.addView(faceBox)
+            pill.addView(barsView)
+            pill.addView(texts)
+            pill.addView(previewBtn)
             pill.addView(cont)
             pill.addView(open)
             pill.addView(allow)
             pill.addView(deny)
             pill.addView(stop)
+            rootLayout.addView(pill)
+            windowRoot = rootLayout
         }
 
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-        val dm = context.resources.displayMetrics
-        val backgroundWidth = minOf(dm.widthPixels - dp(24), dp(220))
         val params = WindowManager.LayoutParams(
-            if (backgroundPreview) backgroundWidth else minOf((dm.widthPixels * 0.94f).toInt(), dp(420)),
+            if (backgroundPreview) backgroundWidth else WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -456,25 +672,35 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
             }
         }
         if (backgroundPreview) {
-            panelRoot.alpha = 0f
-            panelRoot.scaleX = 0.96f
-            panelRoot.scaleY = 0.96f
+            windowRoot.alpha = 0f
+            windowRoot.scaleX = 0.96f
+            windowRoot.scaleY = 0.96f
+        } else {
+            setupDrag(pill, params, rootLayout)
         }
+
         try {
             if (backgroundPreview) params.flags = params.flags or WindowManager.LayoutParams.FLAG_SECURE
-            wm.addView(panelRoot, params)
+            wm.addView(windowRoot, params)
         } catch (t: Throwable) {
             AppLogger.warning(TAG, "addView failed: ${t.message}")
             return
         }
-        val animated = if (backgroundPreview) panelRoot else pill
-        animated.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+        windowRoot.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
             .setDuration(320L).setInterpolator(DecelerateInterpolator(1.6f)).start()
-        root = panelRoot; this.params = params; titleView = title; detailView = detail; continueBtn = cont; openBtn = open; allowBtn = allow; denyBtn = deny
+        root = windowRoot
+        this.params = params
+        titleView = title
+        detailView = detail
+        continueBtn = cont
+        openBtn = open
+        allowBtn = allow
+        denyBtn = deny
+        previewToggleBtn = if (backgroundPreview) null else previewBtn
         if (backgroundPreview) {
             ring = null
             bars = null
-            installBackgroundDrag(preview = checkNotNull(pane), window = panelRoot, params = params)
+            installBackgroundDrag(preview = checkNotNull(pane), window = windowRoot, params = params)
         } else {
             ringView.turning(true)
             barsView.start()
@@ -603,6 +829,51 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupDrag(target: View, params: WindowManager.LayoutParams, root: View) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var downRawX = 0f
+        var downRawY = 0f
+        var initX = 0
+        var initY = 0
+        var isDragging = false
+
+        target.setOnTouchListener { _, event ->
+            if (gestureInProgress || stopRequested.get()) {
+                isDragging = false
+                return@setOnTouchListener true
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    initX = params.x
+                    initY = params.y
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!isDragging && Math.hypot(dx.toDouble(), dy.toDouble()) > slop) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        params.x = initX + dx.toInt()
+                        params.y = initY + dy.toInt()
+                        runCatching { wm.updateViewLayout(root, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun navigationBarHeight(): Int {
         val id = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
         return if (id > 0) context.resources.getDimensionPixelSize(id) else dp(48)
@@ -613,8 +884,11 @@ class HandsCapsule(private val context: Context, showStage: Boolean = true) {
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setPadding(dp(12), dp(7), dp(12), dp(7))
-        background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(color) }
+        gravity = Gravity.CENTER
+        minHeight = dp(34)
+        minWidth = dp(46)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        background = GradientDrawable().apply { cornerRadius = dp(17).toFloat(); setColor(color) }
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
         setOnClickListener { onClick() }
     }

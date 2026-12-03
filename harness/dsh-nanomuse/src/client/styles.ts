@@ -145,7 +145,7 @@ html[data-nm-platform='darwin']:not([data-nm-fullscreen]) .nm-rail-top { height:
    Windows draws its caption buttons over the top right corner (titleBarOverlay, 40px): the same
    drag handles, and the chat's header keeps clear of the buttons. Linux has its system bar. */
 html:is([data-nm-platform='darwin'], [data-nm-platform='win32']) [data-window-drag], html:is([data-nm-platform='darwin'], [data-nm-platform='win32']) .nm-ob { -webkit-app-region: drag; }
-html:is([data-nm-platform='darwin'], [data-nm-platform='win32']) :is([data-window-drag], .nm-ob, [data-slot="conversation.session.header"]) :is(button, a, input, select, textarea, [contenteditable], [role="button"], [role="dialog"], [role="menu"]) { -webkit-app-region: no-drag; }
+html:is([data-nm-platform='darwin'], [data-nm-platform='win32']) :is([data-window-drag], .nm-ob, [data-slot="conversation.session.header"]) :is(button, a, input, select, textarea, [contenteditable], [role="button"], [role="dialog"], [role="menu"], .nm-fr-scroll) { -webkit-app-region: no-drag; }
 /* The chat's header is not a drag region (the shell marks its <header data-window-drag>; that
    and its leading box are reset here): the only handle over the chat is .nm-header-drag, an
    empty strip above the face (MuseHeader). Chromium builds the window's drag map as
@@ -1327,7 +1327,7 @@ html[data-nm-platform='darwin']:not([data-nm-fullscreen]) .nm-fr-back-btn { left
 .nm-fr-gear { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border: 0; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; -webkit-app-region: no-drag; }
 html[data-nm-platform='win32']:not([data-nm-fullscreen]) .nm-fr-gear { right: calc(16px + var(--nm-caption-inset, 140px)); }
 .nm-fr-gear:hover { background: var(--nm-hover); color: var(--dsw-alias-label-primary); }
-.nm-fr-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 20px 24px 80px; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; }
+.nm-fr-scroll { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 20px 24px 80px; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; -webkit-app-region: no-drag; }
 .nm-fr-page { width: min(420px, calc(100vw - 48px)); gap: 14px; margin: 0 auto; display: flex; flex-direction: column; align-items: center; text-align: center; }
 .nm-fr-page.nm-fr-page-wide { width: min(720px, calc(100vw - 64px)); max-width: 720px; }
 .nm-fr-page .nm-ob-sub { margin: -4px 0 6px; }

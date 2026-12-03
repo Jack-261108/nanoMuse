@@ -38,7 +38,18 @@ class HandsLoopWatch(private val noteAt: Int = NOTE_AT, private val stopAt: Int 
         else -> null
     }
 
-    /** [print] is the screen the model saw; NOTE and STOP must not dispatch [action]. */
+    /** Clears the streak and last seen screen/action, e.g. after the user took control. */
+    fun reset() {
+        lastPrint = null
+        lastAction = null
+        navigation.clear()
+        blocked = null
+        blockedAttempts = 0
+        cycleLength = 0
+        streak = 0
+    }
+
+    /** [print] is the screen the model saw when it chose [action]; returns what to do about it. */
     fun step(print: IntArray, action: HandsAction): Verdict {
         val previous = lastAction
         val repeats = previous != null && sameAction(previous, action) &&

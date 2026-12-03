@@ -58,6 +58,8 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- nanoMuse: privileged shell grants this to automatically restore wireless debugging & accessibility -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -166,6 +168,8 @@
         <!-- [T-android-privileged-backend] AXManager — same package-visibility
              need so PrivilegedBackend can detect/launch it under Android 11+. -->
         <package android:name="frb.axeron.manager" />
+        <!-- nanoMuse: ADBKeyBoard input method enhancement -->
+        <package android:name="com.android.adbkeyboard" />
         <!-- Crash-share dialog: ACTION_SENDTO mailto: needs explicit
              visibility under Android 11+ before resolveActivity / startActivity
              will return a real email-app candidate. Without it the
@@ -554,6 +558,21 @@
             android:name="io.github.nanomuse.guard.RiskApprovalReceiver"
             android:exported="false" />
 
+        <!-- nanoMuse: boot & package replaced recovery for wireless debugging helper -->
+        <receiver
+            android:name="io.github.nanomuse.shell.recovery.BootRestoreReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- nanoMuse: remote input broadcast receiver for wireless adb pairing code -->
+        <receiver
+            android:name="io.github.nanomuse.shell.setup.PairingCodeReceiver"
+            android:exported="false" />
+
         <!-- Notification listener — lets android-notification read active notifications.
              User must enable this manually in Settings → Notifications → Device &
              app notifications → Notification access. -->
@@ -581,6 +600,15 @@
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- nanoMuse: privileged shell helper handoff for background virtual screen -->
+        <provider
+            android:name="io.github.nanomuse.shell.HelperHandoffProvider"
+            android:authorities="${applicationId}.shell.helper"
             android:multiprocess="false"
             android:enabled="true"
             android:exported="true"

@@ -191,4 +191,17 @@ class HandsLoopWatchTest {
         watch.step(screen(90), swipe(false))
         assertTrue(watch.observation(screen(0))!!.contains("visited earlier"))
     }
+
+    @Test fun `reset clears streak and previous screen after user handover`() {
+        val w = HandsLoopWatch()
+        val s = screen(0)
+        repeat(5) { w.step(s, tap(500, 500)) }
+        assertEquals(5, w.streak)
+
+        w.reset()
+
+        assertEquals(0, w.streak)
+        assertEquals(Verdict.FINE, w.step(s, tap(500, 500)))
+        assertEquals(1, w.streak)
+    }
 }

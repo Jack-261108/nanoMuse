@@ -107,10 +107,7 @@ changes no row. Failed media has no Cloud retry; choose or fix a provider of you
 otherwise: *Use a different server* under the sign-in form takes the address of a relay
 you run yourself ([cloud.md](cloud.md), `cloud/docker-compose.yml`), *Check* asks its
 `/healthz` and shows the version it answers with, *Use this server* keeps the address
-across launches. `https://` is required for anything outside your own network; plain
-`http://` is accepted for an address on your own network, judged by the same rule as a
-model server's (below: the private ranges as parsed addresses, `localhost`, a name without
-a dot, a `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain` or `.ts.net` name). Settings → Account shows *Server: `<host>`* with *Change*, which signs the phone out first: the key it holds belongs to the
+across launches. Plain `http://` is accepted for any relay address (as entered), private or public. Settings → Account shows *Server: `<host>`* with *Change*, which signs the phone out first: the key it holds belongs to the
 server that issued it. Everything the app does with the account (sign-in, the hub, sync,
 usage, the model menu) goes to that address.
 
@@ -216,6 +213,7 @@ turn counts its own wait.
 | **Account** (`ui/cloud/`) | Who is signed in, the password, every device holding a key, usage by kind and by model, the ways out. When the free pool is spent or past 80 %, the account page and the refused turn show the ways on: your own key, that is, the providers of the catalogue, the region's first (Alibaba Cloud Bailian for people in mainland China: the UI in simplified Chinese, a phone-number sign-in, or the relay saying so; OpenRouter and OpenAI everywhere else), each saying what it covers; a subscription you already pay for (ChatGPT, Claude, Kimi, OpenRouter sign in instead of a key); and an invitation. See [Your own key](#your-own-key) below. A phone shows and syncs the signed-in account's conversations only: since 0.1.40 every chat has an owner, synced or not, and a sign-out asks *Keep this account's chats on this device* (off by default: the account's chats, memory, feed, goals, routines and face leave the phone; on: put aside until it returns); deleting the account removes all of it; a key the relay refuses (`401 bad_key`) puts the account's data aside as *Keep* would and the sign-in page says so until the next sign-in; only `401 account_deleted` removes it; signed out, only the chats made while signed out show ([sync.md](sync.md)). |
 | **The browser handed over** (`browser/`) | A page that needs you (a login, a verification code, a payment, a CAPTCHA) is handed over instead of described: `browser_use`'s `hand_over` action opens the agent's own tab (same WebView, same session) in the browser sheet with the agent's hold released, a **Your turn** card above the composer says what the page asks of you with *Open the page* and *Done, continue*, the sheet carries the same line and button, and the tool call waits for *Done* (fifteen minutes at most) before the agent goes on from the page as it is. `io.github.nanomuse.browser.BrowserHandOver`. |
 | **Connectors** (`connectors/`, `ui/connectors/`) | The services the agent can be let into: the desktop's catalogue of 76 remote MCP servers (Notion, Linear, GitHub, GitLab, Slack, Stripe, Miro, …), shipped as `assets/nanomuse/connectors.json`. The only Settings row for all of this is *Connectors*; the upstream MCP editor (by address, by command, imported JSON) is *Your own servers* at the end of the page. Open servers add with a tap; a key service takes the key; an OAuth service runs the MCP authorization flow (discovery, dynamic client registration, PKCE in a Custom Tab) and the token goes into the entry's `Authorization` header for the in-guest MCP client, refreshed at app start; a service whose authorization server registers no clients (`clientIdRequired`: GitHub, Slack, Discord, HubSpot, Render, Bitrise, PagerDuty, Box) asks for an OAuth client ID and any client secret required by the provider, registered on the vendor's developer page with the app's callback address, which the sheet shows and copies. A connected service is an MCP server entry under the same id; *Your own servers* manages it too. What is connected is shared with the account's other devices through the relay profile, the entries (id, label, address, kind of auth, which device, when), never a token, so the page also lists *On your other devices*: a service connected on the desktop shows as *Connected on <device>. Sign in here to use it on this phone*, one tap into the same sheet. |
+| **Email** (`email/`, `ui/connectors/EmailConnectorScreen.kt`) | The mailboxes the phone's own agent reads and sends from: Settings → Connectors → Email keeps a list, each with its own pause switch, label, address, authorization code or app password (QQ Mail, 163 and 126 want an authorization code, Gmail wants an App Password), the IMAP/SMTP servers (993 implicit TLS or 143 STARTTLS for IMAP; 587 STARTTLS or 465 implicit TLS for SMTP), and presets for QQ, QQ Exmail, 163, 126, Aliyun, Aliyun Work, Feishu, Sina, Gmail, Outlook, iCloud, Yahoo and Fastmail, filled in from the address domain when the servers are still blank. Each authorization code or OAuth token bundle goes to EncryptedSharedPreferences and nowhere else; when that storage is unavailable the page says so and refuses to save it. Outlook and Microsoft 365 use Microsoft sign-in instead: the app carries nanoMuse's own Azure application, so the person taps Sign in with Microsoft; no password or authorization code is stored, and a proxy or VPN that swallows the loopback callback offers a paste box (`OAuthCallbackRescue`). Replacing the prefilled Application (client) ID with one from a personal Azure app is possible, and that app then needs `http://localhost:38765` as its Mobile and desktop redirect URI. *Save and test* logs in to both servers, and only a pass turns that mailbox on. The tools carry the runtime's contract and take an optional `account` (a label or address): reading without it uses the first mailbox, while sending requires it once several are connected. `read_emails` returns the newest messages with UID, sender, recipients, date, subject, attachment summaries and text, scrubs one-time codes and password-reset links, matches common folder aliases (`Sent`, `Drafts`, `Trash`, `Junk`, `Archive`, plus Chinese folder names) through `LIST` and RFC 6154 flags, falls back to a client scan of recent messages when the server rejects a UTF-8 search or leaves Base64 text unmatched, lists folders with `list_folders=true`, and reads one message in full with `uid`. `send_email` takes `to`, `cc`, `bcc` and optional `reply_to_uid` (for `In-Reply-To` and `References` threading), writes a `Message-ID`, and asks on the approval card with sender, recipients (including `Cc` and `Bcc`) and body text; a standing approval is bound to that exact recipient set. Direct sockets, so an HTTP proxy is not used; a VPN still applies. QQ's Sent folder is not written by an SMTP send. The MCP page also lists it as a built-in row, since that is where people look for connected services, but it is not an MCP server and cannot be edited there. A conversation's own MCP sheet lists it too, with a switch that turns every mailbox tool off for that chat without disconnecting them. |
 | **The chat, plain** | While the agent works, the line under its avatar names the step under way (*nanoMuse is using Shell*, *Writing the reply*, *On it: book the table*), never a state of mind. The tool pills, the Computer sheet and the floating step bar are **on by default** since 0.1.37; *Settings → Appearance → Show the agent's steps* turns them off. With them on, a finished step reads *nanoMuse used Shell · Done*, and its sheet closes on ×, swipe or Back. |
 
 By default, the chat sits on the same canvas as the pill bar, the menus and the drawer: pure black in the
@@ -262,6 +260,49 @@ original canvas. Message bubbles, text, accent colors and other screens keep the
 colors. Background images, gradients and theme imports are not included.
 
 Under **Settings → Appearance**, the font-size labels for **Chat Input**, **Message Text** and **App Base** follow the app's language.
+
+### Stopping a screen task
+
+Press **Stop** on the floating capsule to end a screen task. The button responds as soon as
+your finger touches it, and the capsule stays touchable during taps, long presses and swipes.
+Before a gesture on the main screen, the capsule moves clear of the full gesture path when
+needed. If it cannot fit safely elsewhere, the operator rejects that gesture instead of
+making Stop unavailable.
+
+Stopping cancels the model wait and prevents queued gestures and the second tap of a double
+tap from starting. A gesture already handed to Android can still finish. Model timeouts
+remain retryable errors and are not reported as a user stop.
+
+### Background screen and helper
+
+Background screen control requires Android 12 or later and a compatible privileged helper.
+Main-screen control remains available on Android 11. Start the helper from the Hands settings
+using Shizuku, paired wireless debugging, root, or the manual ADB command. The page reports it
+ready only after the app receives a live helper connection. The helper checks the device's
+display, task and input capabilities; an unsupported device or a failed connection ends a
+background task with an explanation. To use the main screen, turn background mode off yourself.
+
+A task without a chosen app starts with the installed app list. The agent must open an app
+before it can tap or type on that screen. Text fields and button labels are read from the
+selected display only. After pasting, the operator checks the field's text; if it cannot
+confirm the change, it reports that instead of repeating the paste. Clipboard restoration
+leaves anything you copied during the operation intact.
+
+For a payment or another step that needs you, the operator moves the task to the main screen
+and waits. After you continue, it moves the task back and looks at the new screen before
+choosing another action. Continuing does not repeat the old click or claim a payment succeeded.
+If either move fails, screen operation stops.
+
+The helper restores the audio settings it changed when the task ends. Reopening a retained
+task applies muting again. If the app exits unexpectedly, the helper closes its active screen
+tasks before restoring audio and the clipboard. An app opened indirectly by another app may
+play audio before it is detected and muted.
+
+An unexpected helper exit triggers a limited number of reconnect attempts. **Stop helper**
+disables automatic restarting and accessibility repair until you start it again. **Forget
+pairing** first revokes the recovery permissions. If a permission cannot be revoked, the page
+asks you to retry cleanup, keeps the key only for that cleanup, and leaves automatic recovery
+off. It deletes the key after cleanup succeeds.
 
 ## Public sources on this phone
 
@@ -471,14 +512,9 @@ holding the phone first: *once* or *always for that device*, revocable under Per
 A path another device or the agent names (hub `files`, `nanomuse-media`, `nanomuse-pc put`)
 is resolved inside the sandbox only (`io.github.nanomuse.sandbox.SandboxPaths`): `..` and a
 symlink out of the rootfs lead nowhere, so the app's own private files stay out of reach.
-The app allows plain `http://` only for addresses on your own network (the private ranges
-`10/8`, `172.16/12`, `192.168/16`, the carrier-grade `100.64/10` Tailscale hands out, link-local,
-IPv6 ULA, `localhost`, a name without a dot, and the suffixes `.local`, `.lan`, `.home`,
-`.internal`, `.home.arpa`, `.localdomain`, `.ts.net`), a model server or a computer of your own,
-and refuses it at the provider URL field for anything else (`io.github.nanomuse.net.LanOnly`).
-The address is parsed before it is judged, so a public name such as `10.foo.example.com` is
-not taken for a private address. The same rule decides whether a relay of your own may be
-`http://`; nanoMuse Cloud and the hub to it are TLS only. The in-app web view is not exported
+The app allows plain `http://` for a relay of your own as entered (public and private addresses alike);
+nanoMuse Cloud and the hub to it are TLS only. Provider URL fields also accept plain `http://` addresses
+as entered. The in-app web view is not exported
 to other apps. Voice input through a provider's speech model keeps the microphone open only
 while a recording is on: stopping or cancelling the recording closes the recorder at once, and a
 cancelled recording's audio is dropped, never sent to the provider.
@@ -630,6 +666,52 @@ Gradle directory:
 These are optional heap ceilings, not minimum requirements. Choose limits that fit
 the memory available to WSL and leave room for the other processes.
 
+### Background screen device regression
+
+Use an unlocked arm64 phone running Android 12 or later, connected through ADB, with no
+Hands task running. After completing the native build above, run these commands from
+`android/src/android` to build and install both APKs:
+
+```bash
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain --no-daemon
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+Open nanoMuse and enable its accessibility service in Android settings before running the
+test. Stop the Android CLI interaction service first, because its UiAutomation connection
+can prevent the test runner from acquiring one. Run only the named class:
+
+```bash
+adb shell am force-stop com.android.cli.interact.instrumentation
+adb shell am instrument -w \
+  -e class io.github.nanomuse.hands.BackgroundScreenDeviceTest \
+  io.github.nanomuse.app.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The test uses a local screen in the test APK. It checks the helper connection, background
+display and input, clipboard readback, simulated payment handoff, retained task reuse,
+audio restoration and helper shutdown. It does not call a model or make a real payment.
+The output reports each checkpoint; a clipboard `SKIP` means that part was not verified.
+The test cleans up its screen tasks and stops the helper. Start the helper again in Hands
+settings when you want to resume background screen control.
+
+On a device that cannot apply app muting, optionally run this separate compatibility test with
+the same setup. It checks that background launch and restart succeed with the unmuted fallback
+status, create the virtual task, preserve the main task and original audio mode, and release
+the display and helper:
+
+```bash
+adb shell am force-stop com.android.cli.interact.instrumentation
+adb shell am instrument -w \
+  -e class io.github.nanomuse.hands.BackgroundScreenAudioCompatibilityDeviceTest \
+  io.github.nanomuse.app.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+If muting works, this test restores the original audio mode and reports a skipped test.
+A pass verifies fallback launch on a device that blocks app muting; it does not establish
+that the full background screen regression passed. This test also uses only the local
+fixture, makes no model call or payment, and leaves the helper stopped.
 
 ## Releases
 
@@ -665,6 +747,7 @@ like the Python package's version does.
 | `ui/coding/` | The coding agents of your computers |
 | `backup/` | What nanoMuse adds to the upstream backup (*Settings → Backup and restore*, `minis://settings/backup`): under *Chats*, *Files in the chats* (on by default) can be turned off so the chats travel as messages only, each session's files listed in the package as tombstones and the other categories unchanged, which keeps a 1.5 GB package down to a few MB for a server that refuses large uploads ([#561](https://github.com/nano-muse/nanoMuse/issues/561)); a `413` from a destination names the server's upload limit (`BackupHints`); and `nanomuse-backup run` in the sandbox makes one backup with the page's saved choices and every enabled destination, recorded in the page's history (`BackupRun`; `status`, `history`, `choices` read it), so a scheduled task can keep the phone backed up. It refuses when encryption is on, since the passphrase is typed on the page and never reaches the shell, and when no destination is enabled ([#560](https://github.com/nano-muse/nanoMuse/issues/560)) |
 | `connectors/`, `ui/connectors/` | The connectors catalogue (`ConnectorsCatalogue` reads the asset), MCP authorization discovery + registration (`McpAuthDiscovery`), connecting and token refresh (`Connectors`), what this phone connected as published to the profile and what the other devices did (`SharedConnectors`), the Settings → Connectors page |
+| `email/`, `ui/connectors/EmailConnectorScreen.kt` | The native mailbox: `EmailStore` (plain settings plus the authorization code in EncryptedSharedPreferences), `ImapClient` / `SmtpClient` (the protocol subset, TLS and 30 second timeouts), `Mime` (Apache MIME4J parsing and the outbound message), `EmailScrub` (one-time codes and reset links), `EmailConnector` (read, send, test), `EmailTools` (`read_emails` / `send_email`), and the Settings page |
 | `ui/cloud/` | Sign-in, the Account screen, the Devices section |
 | `res/values*/nm_strings.xml` | Every nanoMuse string in the seventeen languages the app has (English, 简体中文, 繁體中文, German, Spanish, Filipino, French, Indonesian, Japanese, Korean, Malay, Polish, Brazilian Portuguese, Romanian, Russian, Thai, Turkish); every file carries the same keys, apart from the two the English file marks `translatable="false"` (the relay address example and the product name `nanoMuse Cloud`), and a missing one falls back to English |
 

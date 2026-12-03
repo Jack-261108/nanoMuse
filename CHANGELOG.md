@@ -119,6 +119,9 @@ cross-device approval boundaries. The relay is 0.32.0; 1.0.9 clients remain comp
 - Kept the person's request in view during long turns with the default settings, so a task with many tool calls no longer forgets what it was asked, and the wrap-up at the step limit sees the turn's work.
 
 - Kept the previous request and the newest work in view in the turn after a long one, so "carry on" or "send that report" no longer arrives with no context.
+- Added built-in mailboxes to the Android app: Settings → Connectors → Email connects one or more IMAP/SMTP accounts with per-mailbox switches, presets and address auto-fill (QQ, QQ Exmail, 163, 126, Aliyun, Feishu, Sina, Gmail, Outlook, iCloud, Yahoo, Fastmail), encrypted authorization codes, and Microsoft OAuth2 sign-in with loopback callback error and proxy-paste handling; the phone's agent reads and sends mail with `read_emails` (folder listing and alias matching, UTF-8 search fallback, attachment summaries, full-message `uid` reads) and `send_email` (`cc`, `bcc`, `reply_to_uid` threading, `Message-ID`, recipient-bound approval cards), and a chat's MCP sheet can switch the mailboxes off for that conversation.
+
+- Removed automatic pairing-code reading on Android; the 6-digit code is entered from the nanoMuse notification during wireless debugging pairing, and the notification now follows the app language.
 
 - Prevented failed coding runs from retrying in a new conversation after a tool had already started or returned a result.
 
@@ -129,6 +132,7 @@ cross-device approval boundaries. The relay is 0.32.0; 1.0.9 clients remain comp
 - Added a local prototype for independent Android and desktop device conversations with saved context and result recovery after reconnecting. For #815.
 - Preserved cancelled remote turns as cancelled, and let a first device conversation start after correcting a refusal that happened before acceptance.
 - Matched Android persistent task replies and stop requests to their original turn, and rejected blocked, empty or errored runs instead of returning an older answer or stopping later work.
+- Asked once per background task before temporarily switching the phone's keyboard to ADB Keyboard for virtual-screen text on Android 14 and later; the original input method is restored after typing, and a refusal or failed switch keeps the existing accessibility and clipboard input.
 
 ### Documentation
 
@@ -346,8 +350,18 @@ cross-device approval boundaries. The relay is 0.32.0; 1.0.9 clients remain comp
 
 - Retried interrupted OpenAI-compatible streams within the existing bounded model-request budget, including partial EOF, and surfaced socket failures as recoverable errors instead of cancellation. For #934.
 
+- Allowed background virtual screen launches and task restores to continue when a device refuses per-app audio muting, showing a sound warning in the capsule and step log instead of failing with code 3 and leaving a black preview.
+- Added direct operation of the background screen preview on Android: with *Operate the small view* on (off by default), the first touch on the expanded preview asks to take over, waits for the current action to finish, and pauses the agent while taps, swipes and Back go to the virtual display. After control is handed back or the preview collapses, the agent observes the screen again before acting.
+- Corrected the virtual display's orientation to follow the app on top, and turned screenshots and the preview upright on every rotation, so taps on landscape and portrait pages land where the model aimed.
+- Held back a screen frame taken before an app was launched or moved back to the virtual display, so the model no longer acts on the screen it replaced.
 - Disclosed every enabled skill with up to 1024 Unicode description characters, preserved imported SKILL.md metadata, parsed quoted and nested frontmatter correctly, and accepted non-ASCII skill names. For #912.
 - Kept device-chat drafts edited while another turn was running, and made long device and bound-conversation lists scrollable. For #815.
+- **Fixed background screen isolation, manual takeover and input confirmation.** Empty tasks could open an app before taking their first screenshot. Unavailable background control stopped with an explanation; takeover resumed from a fresh observation without repeating the old click. Paste checked the target field and preserved new clipboard contents. Background mode required Android 12 or later and compatible display capabilities.
+- **Fixed privileged helper cleanup, audio restoration and pairing recovery.** Reused tasks were muted again, app exit closed active background tasks before restoring audio, and helper restarts used bounded retries. Background app launch stopped when the system did not apply the requested audio mute. Stop disabled automatic recovery. Unpair revoked permissions before deleting keys and retained failed cleanup records for retry.
+- **Kept the screen operator's Stop button responsive during gestures.** The capsule stayed touchable and moved clear of the full gesture path before input. Stop cancelled queued gestures, model waits and the second tap of a double tap; model timeouts remained retryable errors. A gesture already handed to Android could still finish.
+- **Added on-device wireless debugging pairing and recovery for the privileged shell helper.** The phone can pair with local ADB without a computer or external manager, and auto-detects pairing codes via accessibility or notification input. Background helpers can be launched directly via Shizuku, wireless debugging, root, or manual ADB, with a guided pairing dialog, success feedback, and explicit controls to stop or unpair.
+- **Added background virtual screen support via a privileged shell helper.** With Shizuku, root access or USB pairing, the phone operator runs tasks on an isolated virtual display instead of taking over the physical screen. The target app opens in the background with muted audio and local input isolation. If an app is already in use on the main screen, the operator pauses to prevent conflicts, and manual takeovers move the task to the physical display and back. Text input without ADB Keyboard uses direct shell key events or clipboard injection with suppressed SystemUI copy overlays, keeping the main screen free of soft keyboard popups.
+- **Added a live preview mini-screen to the floating capsule.** During virtual screen tasks, the capsule streams the background display at up to 5 fps when frames change. The preview card includes a live status badge, collapsible layout and tap-to-zoom inspection, allowing inspection of background actions without switching away from foreground apps.
 - Paused automatic following as soon as a person scrolled towards older messages, and kept new reply chunks, tool cards and keyboard layout changes from resuming it. For #898.
 - Reserved output space before summarizing long conversations, so nearly full inputs were split instead of leaving the summary only a few output tokens. For #719.
 - Added progress rings to active main and side chats in the Muse drawer, using this phone's existing task tracking while preserving unread reply markers. Approval and per-chat step indicators remain separate work. For #531.
@@ -384,7 +398,6 @@ cross-device approval boundaries. The relay is 0.32.0; 1.0.9 clients remain comp
 - Android displayed emoji avatars and their background colours from the account profile, kept them across restarts and account changes, and preserved them when renaming the agent or updating connectors.
 
 - **Kept built-in skills managed by the app.** Their contents remained readable and exportable, with enable switches available, while editing, importing over them and deleting them were blocked. For [#756](https://github.com/nano-muse/nanoMuse/issues/756).
-
 - **A `nanomuse-pc task` that does not run says so, instead of an empty answer.** The phone took the computer's wordless answer as success and told the model to pass it on, which read as *Done*; a task that did not run now comes back as a failure with the computer's own sentence, and a refusal names what happened instead of a status code. ([#718](https://github.com/nano-muse/nanoMuse/issues/718))
 - **Replaced Android's universal 32k compaction target with model-specific request budgets.** The phone now accounts for the active model or group window, output space, system instructions and tool definitions. Provider input usage gradually calibrates estimates in both directions, with separate saved records for each provider configuration and model. A failed early summary continues below the capacity reserve, with at most three automatic attempts per run and one provider request when only calibration reports overflow. For [#719](https://github.com/nano-muse/nanoMuse/issues/719).
 - **Reduced old tool content before asking for a summary.** Older results and large arguments are saved to readable files, while the current user request and recent tool steps stay protected. Failed writes keep the original content, and the saved conversation retains its original messages. Optional older turns now replay within the space left by the current request and summary instead of a fixed 8k budget; summaries also survive structured follow-ups and attachments. For [#719](https://github.com/nano-muse/nanoMuse/issues/719).
@@ -773,6 +786,10 @@ Beacon: nine days after Lookout, a third check of the whole project, with the fo
 
 - **Memory and date changes no longer invalidate the agent's static prompt prefix.** Safety and phone-operation instructions now stay ahead of a deterministic suffix containing skills, MCP metadata, model/device state, conversation addenda, memory and `USER.md`, with runtime context last, preserving provider prefix-cache hits across memory writes and day changes. For #502.
 
+- **Slash command completion preserves the draft and syncs the cursor.** Selecting a skill, MCP tool or built-in slash command from the popup menu now updates the composer text and cursor immediately, refocuses the input field and displays the keyboard so arguments can be typed without an extra tap. Dismissing the popup when a command is already chosen no longer wipes the composer, and built-in action commands complete as `/<command> ` when typed.
+
+- **Leaving the app from the root chat asks for a second back press.** Pressing the system back button while in the main chat with the drawer closed now shows a brief prompt ("Press back again to exit") instead of immediately quitting the app, and leaves the app when pressed again within two seconds.
+
 - **Per-mood avatar clips.** The avatar studio now accepts an optional local video for each of the five moods. Moods without a video keep the existing single-video or built-in animation.
 
 - **Continuous system dictation kept its next segment's audio.** A delayed write failure from a retired recognition pipe previously cleared the replacement pipe, leaving the new recognizer without audio. Failed writes now retire only the stream they used.
@@ -786,7 +803,6 @@ Beacon: nine days after Lookout, a third check of the whole project, with the fo
 - **Replacing avatar candidates no longer lets an old result change the new set.** Ownership is checked together with publication, including a late retry. PNG encoding and decoding use private temporary files outside the replacement lock, so Again does not wait for an old picture write and an old writer cannot overwrite the new candidate files. For #337.
 
 - Leaving sign-in or Network also cancelled requests while response bodies were arriving, instead of waiting for the read timeout (For #336).
-
 - **A single assistant markdown turn stays in one bubble, and the stop button matches the send disc.** A reply turn containing lists, headings, paragraphs and code blocks now stays inside one assistant bubble on Android as it does on iOS instead of splitting into separate sibling bubbles per markdown block, while text before and after a tool call and separate messages remain distinct bubbles. While a reply is streaming, the stop button in the composer uses the monochrome ink disc (`ChatColors.sendButton` with the inner square in `ChatColors.background`, black with a white square in light and inverted in dark) instead of a red circle.
 
 ### iOS
@@ -1118,6 +1134,9 @@ Trim: a pass over every part of the project after the first two days of 1.0, wit
 
 ### Android
 
+- **The verification code field on sign-in reliably unlocks when requesting a code.** Losing focus on the phone or e-mail input no longer resets the code-sent state when the text was unchanged, so requesting a code from the button beside the field reliably unlocks the code input.
+- **Input enhancement via ADB Keyboard.** With Shizuku authorized and ADBKeyBoard installed, text is typed through ADBKeyBoard's native `InputConnection` broadcast protocol and the user's original keyboard is restored in a finally block (adapted from Open-AutoGLM). Fallback to standard accessibility `ACTION_SET_TEXT` and clipboard paste when unavailable. The Hands settings page shows the enhancement status under What it needs.
+- **Relay and provider custom URLs accept plain `http://` anywhere.** The sign-in screen (*Use a different server*) and the provider input field no longer restrict cleartext `http://` to private/LAN addresses, allowing relays and custom gateways reached over plain HTTP on public IPs.
 - **The app starts beside OpenMinis.** Both apps bound the same Linux abstract socket, `native-offload`, for the sandbox's calls back into the app, and abstract sockets are one namespace for every app on the device, so whichever app started second failed to bind and died before its first screen. nanoMuse's socket is now `io.github.nanomuse.app.native-offload`; when even that is still held by a previous process of ours, the app binds a per-process name and tells proot that one instead of crashing (#271).
 - **When even the per-process socket cannot be bound, the crash names that socket.** The message used to blame the app's own socket name whatever had failed, and carried a dash; it now names the per-process socket that failed last and says that another process may hold the namespace (#288).
 - **The private-address hint reads the same in every language.** The two sentences that list the addresses plain `http://` is accepted for (under *Use a different server* and in the LAN-only notice) wrote the `172.16` to `172.31` range with a dash in all seventeen languages; it is `172.16-31.x` now. The Chinese and Traditional Chinese Sentinel card for a tap and the two *Connected on another device* lines under Connectors put a space on each side of the device or app name they insert.

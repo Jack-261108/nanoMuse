@@ -92,6 +92,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // nanoMuse: project key if present so debug builds can update release builds in-place.
+            signingConfig = signingConfigs.findByName("nanomuse") ?: signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(
@@ -116,6 +120,7 @@ android {
         aidl = true // nanoMuse: a display-only binder for the authorized Shizuku service.
         compose = true
         buildConfig = true
+        aidl = true // nanoMuse: support shell service IPC for virtual screen
     }
 
     androidResources {
@@ -125,6 +130,13 @@ android {
             // An explicit list replaces AGP's defaults, so retain its normal hidden-file filters.
             ignoreAssetsPatterns += "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~".split(":")
             ignoreAssetsPatterns += listOf("proot-aarch64", "alpine-minirootfs.tar.gz", "alpine-minirootfs.tar")
+        }
+    }
+
+    packaging {
+        resources {
+            // nanoMuse: apache-mime4j-core and apache-mime4j-dom both ship META-INF/DEPENDENCIES.
+            excludes += "META-INF/DEPENDENCIES"
         }
     }
 
@@ -314,6 +326,10 @@ dependencies {
     // nanoMuse: interpret the packaged public-source rules without a WebView or Java access.
     implementation("org.mozilla:rhino:1.7.15.1")
     implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
+
+    // nanoMuse: MIME parsing for the native email connector (Apache-2.0).
+    implementation("org.apache.james:apache-mime4j-core:0.8.11")
+    implementation("org.apache.james:apache-mime4j-dom:0.8.11")
 
     // Kotlinx Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
