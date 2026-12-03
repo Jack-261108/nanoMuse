@@ -852,7 +852,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
             var modelErrors = 0
             var windowChanges = 0
             var interruptedLooks = 0
-            // the same action on an unchanged screen: a note at the third, a stop at the sixth
+            // Refuse repeated input and short navigation cycles before dispatching gestures.
             var watch = HandsLoopWatch()
             var loopNote: String? = null
 
@@ -1058,9 +1058,11 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
                 // ── think ──
                 val emptyScreen = screenState == HandsScreenState.EMPTY
+                val observedResult = listOfNotNull(lastResult, jpeg?.let { watch.observation(it.print) })
+                    .joinToString(" ").takeIf { it.isNotBlank() }
                 val turnText = HandsPrompt.turnText(
                     steps,
-                    lastResult,
+                    observedResult,
                     previousRun = memoryTicket?.previous.takeIf { turns.isEmpty() },
                     emptyScreen = emptyScreen,
                 )
@@ -1186,20 +1188,23 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 )
                 log += "step $steps: ${action.describe()}" + (parsed.thought.takeIf { it.isNotBlank() }?.let { " — ${it.take(100)}" } ?: "")
 
-                // ── the same thing again on the same screen? ──
+                // Refused proposals are recorded as such and never reach the input driver.
                 when (watch.step(if (emptyScreen) intArrayOf(0) else jpeg!!.print, action)) {
                     HandsLoopWatch.Verdict.STOP -> {
-                        val why = HandsLoopWatch.stopReason(action)
+                        val why = watch.stopMessage(action)
                         log += "step $steps: $why"
-                        trace(traceDir, steps, parsed.thought, reply, why, lastScreen)
+                        trace(traceDir, steps, parsed.thought, reply, "refused: $why", lastScreen)
                         step(runId, steps, actionWord(action), "stopped", thoughtMs)
                         return finish(Outcome.Infeasible(why), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     HandsLoopWatch.Verdict.NOTE -> {
-                        log += "step $steps: the same action on an unchanged screen, ${watch.streak} times running"
-                        loopNote = HandsLoopWatch.NOTE
+                        lastResult = watch.noteReason()
+                        log += "step $steps: $lastResult"
+                        trace(traceDir, steps, parsed.thought, reply, "refused: $lastResult", lastScreen)
+                        step(runId, steps, actionWord(action), "blocked", thoughtMs)
+                        continue
                     }
-                    HandsLoopWatch.Verdict.FINE -> loopNote = null
+                    HandsLoopWatch.Verdict.FINE -> Unit
                 }
 
                 // An approval can arrive after the user paused and resumed the run.
@@ -1210,7 +1215,6 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     turns.removeAt(turns.lastIndex)
                     steps--
                     watch = HandsLoopWatch()
-                    loopNote = null
                     log += "Paused while awaiting approval. No input was sent."
                     return false
                 }
