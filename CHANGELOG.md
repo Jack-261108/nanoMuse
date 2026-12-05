@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Added LogBrew to the connector catalogue for desktop and phones, with OAuth sign-in, so the agent can read errors with their logs, traces and releases.
+
 ### Cloud
 
 - Reserved password-check attempts before hashing so concurrent guesses could not bypass a network's failed-login limit.
@@ -23,15 +25,22 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ### Runtime
 
+- Kept goal file evidence unknown when its path changed during collection or the artifact had multiple hardlinks.
+- Added host-confirmed evaluation contracts in goals storage (managed with `nanomuse goals contract show`, `set` and `clear` without giving the agent tool write access) and default read-only workspace artifact collectors for the shadow goal observer. For #979.
+- Treated unboxed `python_execute` calls and sandboxes without network isolation as network egress for Sentinel taint tracking, and caught comma-separated imports, `from` imports, `Path` deletions and `..` workspace path traversals in `code_reach`.
+- Passed Hub `notify` text and title out of band to `osascript`, PowerShell and `notify-send` instead of interpolating them into command scripts, preventing AppleScript, PowerShell and option injection.
 - Enabled changed-plan reviews, local context for selected-source reviews and follow-up notifications by default while preserving saved off choices. Public-source updates could sync by default when account conversation sync was already enabled, without copying older updates or private-source messages.
 - Added a stable per-conversation prompt cache key for OpenAI's Chat Completions and Responses APIs, while preserving explicit overrides and leaving compatible gateways unchanged.
 
 - Fixed a 401 on the first chat after a hosted runtime restarted with a new account key and a saved Cloud model.
 
+- Added AI/ML API to the own-key catalogue: a pay-as-you-go OpenAI-compatible gateway at `https://api.aimlapi.com/v1`, a key from [aimlapi.com/app/keys](https://aimlapi.com/app/keys); one key reaches models from several labs. Model ids carry the vendor's name as its public `/v1/models` list names them; the default model is `deepseek/deepseek-v4-flash`, and any chat id from that list can be set instead. Chat only here, on the OpenAI shape; picture input, image generation and video are not claimed.
 - Added WorldRouter to the own-key catalogue: a prepaid OpenAI-compatible gateway at `https://inference-api.worldrouter.ai/v1`, a key from [worldrouter.ai/dashboard/api-keys](https://www.worldrouter.ai/dashboard/api-keys); one key reaches GPT, Claude, Gemini, DeepSeek, GLM and other models. Model ids are listed at [worldrouter.ai/models](https://www.worldrouter.ai/models); the default model is `deepseek-v4-flash`, and any id from that list can be set instead. Chat only here, on the OpenAI shape; picture input, image generation and video are not claimed.
 - Added LLMTR to the own-key catalogue: a prepaid OpenAI-compatible gateway at `https://llmtr.com/v1`, a key from [llmtr.com/dashboard/keys](https://llmtr.com/dashboard/keys); one key reaches models from several labs. Model ids carry the vendor's name as its public `/v1/models` list names them; the default model is `qwen/qwen3.8-flash`, and any id from that list can be set instead. Chat only here, on the OpenAI shape; picture input, image generation and video are not claimed.
 - Granted Windows private-file ACLs by the current process user's SID (falling back to domain-qualified username) so private writes to the vault, config and tokens no longer lock the owner out when the computer or domain name matches `USERNAME`.
 - Added a default-off goal shadow observer (`agent.goal_shadow_eval`, storing `goal-shadow.db` under `data_dir`) across the service worker, `nanomuse goals run` and `nanomuse daemon` to record completed, failed and interrupted attempts, including recovery of dead service and CLI runs, without changing goal status or the queued-delivery policy. Windows process-query failures preserve existing run records. Also supplied the missing goal prompt parameter and recovered agent state when cancelling during recall or a tool call. For #979.
+- Added AI/ML API as an optional web search provider: the `web/search` tool of its Toolbox at `tools.aimlapi.com`, with the same key as its models, billed per search to that account and capped at $0.05 a search. The key goes to that host only, and DuckDuckGo remains the default and the fallback.
+- Rejected incomplete or malformed AI/ML API search replies in searches and connection tests, preserved valid empty results, and identified the service's explicit insufficient-balance error.
 - Added SpecStream as an optional web search provider with a user-supplied key. Switching providers clears the previous credential, and DuckDuckGo remains the default.
 - Added criterion tiers (tier 1 and default tier 2) to the goal evaluator so a failing tier-1 outcome criterion with valid evidence marks the run contradicted instead of partial while keeping legacy contract hashes compatible. For #947.
 - Retried failed idempotent workspace writes up to two times through the Sentinel, stopped when target identities changed, and showed the retry note once in the reply. Links and uncertain new files were excluded. For #511.
@@ -51,8 +60,11 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 - Paused Mac input when its selected window was unavailable, its input permission was missing or the foreground app changed before typing. Desktop Hands also reported when the next screenshot was identical after input.
 - Restored automatic desktop host recovery after ten minutes of stable operation. Repeated early exits still offered manual recovery. Sync, account and model refresh timeouts identified the operation that timed out.
 - Fixed recovery from interrupted Mac clicks and drags, including failed mouse releases and shutdown during a gesture. For #960.
+- Added AI/ML API's hosted MCP server (`https://mcp.aimlapi.com/mcp`) to the connector catalogue for desktop and phones under Search, with OAuth sign-in. Tool and model runs are billed to the person's AI/ML API account; finding tools and models and checking the balance are free.
 
 ### Android
+
+- Checked Android background input acceptance for the selected display and app, and stopped for manual takeover when input was rejected instead of reporting a successful click. For #1012.
 
 - Enabled Feed preparation from new chat messages and goal deadline notifications by default while preserving saved off choices, memory exclusions and system notification permissions. Older check-in-only chat references stayed out of model preparation.
 - Blocked repeated Android Hands input and short navigation cycles before dispatch, and fed screenshot progress back to the screen model. Persistent repeats stopped instead of consuming the full task time limit. For #991.

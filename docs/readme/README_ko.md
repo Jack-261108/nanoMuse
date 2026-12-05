@@ -85,7 +85,7 @@ https://github.com/user-attachments/assets/c7694d5a-9450-4f99-9254-5d70560d7565
   </tr>
   <tr>
     <td width="50%" valign="top"><b>자기만의 모습.</b><br>말로 묘사하면 이미지 모델이 그리고, 비디오 모델이 움직이게 합니다. 기본은 작은 용입니다.</td>
-    <td width="50%" valign="top"><b>어떤 모델이든.</b><br>릴레이의 무료 사용량, 서른 곳(Bailian, OpenRouter, OpenAI, Gemini, DeepSeek 등) 중 한 곳의 내 키, 또는 이미 결제 중인 요금제: ChatGPT, Claude, Kimi. 이미지나 영상 모델이 없는 제공자에서는 그 두 기능이 꺼지고, 앱이 그렇게 말해 줍니다.</td>
+    <td width="50%" valign="top"><b>어떤 모델이든.</b><br>릴레이의 무료 사용량, 서른한 곳(Bailian, OpenRouter, OpenAI, Gemini, DeepSeek 등) 중 한 곳의 내 키, 또는 이미 결제 중인 요금제: ChatGPT, Claude, Kimi. 이미지나 영상 모델이 없는 제공자에서는 그 두 기능이 꺼지고, 앱이 그렇게 말해 줍니다.</td>
   </tr>
 </table>
 
@@ -173,6 +173,7 @@ VPS 한 대, 한 시간: [docs/self-hosting.md](../self-hosting.md). 세 가지 
 <a href="https://github.com/jperla"><img src="https://avatars.githubusercontent.com/u/3724?v=4&s=48" width="48" height="48" alt="jperla"></a>
 <a href="https://github.com/ilya-bogin-keenable"><img src="https://avatars.githubusercontent.com/u/246701201?v=4&s=48" width="48" height="48" alt="ilya-bogin-keenable"></a>
 <a href="https://github.com/henrikdukefoss"><img src="https://avatars.githubusercontent.com/u/76407537?v=4&s=48" width="48" height="48" alt="henrikdukefoss"></a>
+<a href="https://github.com/furkanerday"><img src="https://avatars.githubusercontent.com/u/20997165?v=4&s=48" width="48" height="48" alt="furkanerday"></a>
 <a href="https://github.com/Felixkw12"><img src="https://avatars.githubusercontent.com/u/151852644?v=4&s=48" width="48" height="48" alt="Felixkw12"></a>
 <a href="https://github.com/isHeSatoshi"><img src="https://avatars.githubusercontent.com/u/83160620?v=4&s=48" width="48" height="48" alt="isHeSatoshi"></a>
 </p>
