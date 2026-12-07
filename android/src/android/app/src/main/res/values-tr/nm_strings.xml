@@ -1597,4 +1597,26 @@
     <string name="nm_hands_wireless_repair_sub">Android eşlenen cihazları temizlediyse veya yetki sona erdiyse yeniden eşleyin</string>
     <string name="nm_codex_catalogue_fallback">Codex model listesi yenilenemedi. Kayıtlı veya yerleşik modeller gösteriliyor.</string>
     <string name="nm_chat_setup_failed">Mesaj hazırlanamadı. Sohbetin hâlâ var olduğunu ve cihazda boş alan bulunduğunu kontrol edin.</string>
+
+    <!-- Official service announcements. -->
+    <string name="nm_announcements_title">Duyurular</string>
+    <string name="nm_announcements_official">Resmî duyuru</string>
+    <string name="nm_announcements_dismiss">Duyuruyu gizle</string>
+    <string name="nm_announcements_back">Geri</string>
+    <string name="nm_announcements_refresh">Yenile</string>
+    <string name="nm_announcements_unavailable">Duyurular yenilenemedi. Daha sonra tekrar deneyin.</string>
+    <string name="nm_announcements_empty">Güncel duyuru yok.</string>
+    <string name="nm_announcements_close">Kapat</string>
+
+    <!-- Safety level -->
+    <string name="nm_safety_level">Güvenlik düzeyi</string>
+    <string name="nm_safety_cautious">Temkinli</string>
+    <string name="nm_safety_balanced">Dengeli</string>
+    <string name="nm_safety_unattended">Gözetimsiz</string>
+    <string name="nm_safety_cautious_detail">Hassas işlemleri ve yazılım kurulumlarını onayla.</string>
+    <string name="nm_safety_balanced_detail">Olağan kuralları ve kayıtlı izinleri kullan.</string>
+    <string name="nm_safety_unattended_detail">Yerel işlemleri ilk seferde de onay istemeden gerçekleştirir. Sistem izinleri ve korumalı işlemler için ayrı onay gerekir.</string>
+    <string name="nm_safety_unattended_upgrade">Önceki ayarınız hâlâ geçerli. Yeni yerel işlemleri onay istemeden çalıştırmak için «Gözetimsiz» seçeneğini seçin.</string>
+    <string name="nm_risk_decline_reason">Reddetme nedeni (isteğe bağlı)</string>
+    <string name="nm_risk_previous_decline">Önceki neden: %1$s</string>
 </resources>

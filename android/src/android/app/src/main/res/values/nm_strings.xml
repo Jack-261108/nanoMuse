@@ -1576,4 +1576,26 @@
     <string name="nm_hands_wireless_repair_sub">Run pairing again if Android cleared paired devices or authorization expired</string>
     <string name="nm_codex_catalogue_fallback">Could not refresh the Codex model list. Showing saved or built-in models.</string>
     <string name="nm_chat_setup_failed">Could not prepare this message. Check that the conversation still exists and the device has free space.</string>
+
+    <!-- Official service announcements. -->
+    <string name="nm_announcements_title">Announcements</string>
+    <string name="nm_announcements_official">Official announcement</string>
+    <string name="nm_announcements_dismiss">Dismiss announcement</string>
+    <string name="nm_announcements_back">Back</string>
+    <string name="nm_announcements_refresh">Refresh</string>
+    <string name="nm_announcements_unavailable">Could not refresh announcements. Try again later.</string>
+    <string name="nm_announcements_empty">No current announcements.</string>
+    <string name="nm_announcements_close">Close</string>
+
+    <!-- Safety level -->
+    <string name="nm_safety_level">Safety level</string>
+    <string name="nm_safety_cautious">Cautious</string>
+    <string name="nm_safety_balanced">Balanced</string>
+    <string name="nm_safety_unattended">Unattended</string>
+    <string name="nm_safety_cautious_detail">Confirm sensitive steps and software installs.</string>
+    <string name="nm_safety_balanced_detail">Use the usual approval rules and saved permissions.</string>
+    <string name="nm_safety_unattended_detail">Run local actions without confirmation, including the first time. System permissions and protected actions still require separate approval.</string>
+    <string name="nm_safety_unattended_upgrade">Your previous Unattended setting is still in effect. Select Unattended to run new local actions without confirmation.</string>
+    <string name="nm_risk_decline_reason">Reason for declining (optional)</string>
+    <string name="nm_risk_previous_decline">Previous reason: %1$s</string>
 </resources>

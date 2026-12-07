@@ -1593,4 +1593,26 @@
     <string name="nm_hands_wireless_repair_sub">Gandingkan semula jika Android memadam peranti digandingkan atau keizinan tamat tempoh</string>
     <string name="nm_codex_catalogue_fallback">Senarai model Codex tidak dapat dimuat semula. Model yang disimpan atau terbina dalam dipaparkan.</string>
     <string name="nm_chat_setup_failed">Mesej tidak dapat disediakan. Pastikan perbualan masih wujud dan peranti mempunyai ruang kosong.</string>
+
+    <!-- Official service announcements. -->
+    <string name="nm_announcements_title">Pengumuman</string>
+    <string name="nm_announcements_official">Pengumuman rasmi</string>
+    <string name="nm_announcements_dismiss">Sembunyikan pengumuman</string>
+    <string name="nm_announcements_back">Kembali</string>
+    <string name="nm_announcements_refresh">Muat semula</string>
+    <string name="nm_announcements_unavailable">Pengumuman tidak dapat dimuat semula. Cuba lagi kemudian.</string>
+    <string name="nm_announcements_empty">Tiada pengumuman semasa.</string>
+    <string name="nm_announcements_close">Tutup</string>
+
+    <!-- Safety level -->
+    <string name="nm_safety_level">Tahap keselamatan</string>
+    <string name="nm_safety_cautious">Berhati-hati</string>
+    <string name="nm_safety_balanced">Seimbang</string>
+    <string name="nm_safety_unattended">Tanpa pengawasan</string>
+    <string name="nm_safety_cautious_detail">Sahkan tindakan sensitif dan pemasangan perisian.</string>
+    <string name="nm_safety_balanced_detail">Gunakan peraturan biasa dan kebenaran yang disimpan.</string>
+    <string name="nm_safety_unattended_detail">Jalankan tindakan setempat tanpa pengesahan, termasuk kali pertama. Keizinan sistem dan tindakan terlindung masih memerlukan kelulusan berasingan.</string>
+    <string name="nm_safety_unattended_upgrade">Tetapan lama masih berkuat kuasa. Pilih Tanpa pengawasan untuk menjalankan tindakan setempat yang baharu tanpa pengesahan.</string>
+    <string name="nm_risk_decline_reason">Sebab penolakan (pilihan)</string>
+    <string name="nm_risk_previous_decline">Sebab sebelumnya: %1$s</string>
 </resources>

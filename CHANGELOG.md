@@ -4,9 +4,17 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Added Android safety levels and optional approval decline reasons for matching requests.
+- Set Unattended as the initial safety level on fresh Android installs and kept existing choices on upgrade.
+- Fixed Android chat tasks losing their Unattended approval scope when Hands sends a message. Stopped runs now identify the step that needs permission and report confirmed progress.
+
+- Added official announcements on Android, iOS and desktop, with dismissible cards and a settings list, published from the Cloud console without changing chat history.
+
 - Added LogBrew to the connector catalogue for desktop and phones, with OAuth sign-in, so the agent can read errors with their logs, traces and releases.
 
 ### Cloud
+
+- Kept the free-service pause switch effective when the personal usage allowance was unlimited.
 
 - Reserved password-check attempts before hashing so concurrent guesses could not bypass a network's failed-login limit.
 
@@ -77,6 +85,10 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 - Enabled Feed preparation from new chat messages and goal deadline notifications by default while preserving saved off choices, memory exclusions and system notification permissions. Older check-in-only chat references stayed out of model preparation.
 
 ### Project
+
+- Kept mirrored installers readable by the web server after an atomic replacement, including when the mirror runs with a restrictive file-creation mask.
+
+- Refreshed same-version download assets by verified identity and exchanged complete mirror directories atomically, keeping Windows update metadata consistent with its installer.
 
 - Added social accounts and community joining instructions for WeChat, Xiaohongshu, Feishu and Discord, linked from the READMEs and documentation.
 

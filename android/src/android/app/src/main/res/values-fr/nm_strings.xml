@@ -1598,4 +1598,26 @@
     <string name="nm_hands_wireless_repair_sub">Relancez l\'association si Android a effacé les appareils associés ou si l\'autorisation a expiré</string>
     <string name="nm_codex_catalogue_fallback">Impossible d’actualiser la liste des modèles Codex. Les modèles enregistrés ou intégrés sont affichés.</string>
     <string name="nm_chat_setup_failed">Impossible de préparer ce message. Vérifiez que la conversation existe toujours et que l’appareil dispose d’espace libre.</string>
+
+    <!-- Official service announcements. -->
+    <string name="nm_announcements_title">Annonces</string>
+    <string name="nm_announcements_official">Annonce officielle</string>
+    <string name="nm_announcements_dismiss">Masquer l’annonce</string>
+    <string name="nm_announcements_back">Retour</string>
+    <string name="nm_announcements_refresh">Actualiser</string>
+    <string name="nm_announcements_unavailable">Impossible d’actualiser les annonces. Réessayez plus tard.</string>
+    <string name="nm_announcements_empty">Aucune annonce en cours.</string>
+    <string name="nm_announcements_close">Fermer</string>
+
+    <!-- Safety level -->
+    <string name="nm_safety_level">Niveau de sécurité</string>
+    <string name="nm_safety_cautious">Prudent</string>
+    <string name="nm_safety_balanced">Équilibré</string>
+    <string name="nm_safety_unattended">Sans surveillance</string>
+    <string name="nm_safety_cautious_detail">Confirmer les actions sensibles et les installations de logiciels.</string>
+    <string name="nm_safety_balanced_detail">Utiliser les règles habituelles et les autorisations enregistrées.</string>
+    <string name="nm_safety_unattended_detail">Exécute les actions locales sans confirmation, même la première fois. Les permissions système et les actions protégées demandent une autorisation distincte.</string>
+    <string name="nm_safety_unattended_upgrade">Votre ancien réglage reste actif. Sélectionnez « Sans surveillance » pour exécuter les nouvelles actions locales sans confirmation.</string>
+    <string name="nm_risk_decline_reason">Motif du refus (facultatif)</string>
+    <string name="nm_risk_previous_decline">Motif précédent : %1$s</string>
 </resources>

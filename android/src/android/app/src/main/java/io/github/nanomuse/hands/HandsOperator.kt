@@ -50,6 +50,8 @@ import io.github.nanomuse.guard.RiskClass
 import io.github.nanomuse.guard.RiskDecision
 import io.github.nanomuse.guard.RiskGate
 import io.github.nanomuse.guard.RiskRequest
+import io.github.nanomuse.guard.SafetyLevel
+import io.github.nanomuse.guard.SafetyLevels
 import io.github.nanomuse.guard.TapWords
 import io.github.nanomuse.status.KeepAwake
 import kotlinx.coroutines.CancellationException
@@ -98,6 +100,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         val sessionId: String? = null,
         val agentName: String = "nanoMuse",
         val language: String = "the user's language",
+        val approvalContext: CoroutineContext = EmptyCoroutineContext,
     )
 
     sealed class Outcome(val code: String) {
@@ -133,6 +136,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     private lateinit var display: BackgroundHandsDisplay
     private val inspection = HandsInspection()
     private val inFlightDecision = AtomicReference<Job?>(null)
+    private var approvalContext: CoroutineContext = EmptyCoroutineContext
     private var owner: HandsReplayAccess.Ticket? = null
     @Volatile private var progressToken: HandsRunProgress.Token? = null
     private val progressStep = AtomicInteger(0)
@@ -682,6 +686,12 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     private fun checkRunning(requireBridge: Boolean = true) {
         if (stop.get()) throw RunStopped(stopReason.get() ?: "stopped")
+        approvalContext[Job]?.let { caller ->
+            if (!caller.isActive) throw RunStopped("The chat stopped this screen task.")
+            if (owner?.let { HandsReplayAccess.current(context, it) } != true ||
+                eventSession?.let(SessionAccess::isLocked) == true
+            ) throw RunStopped("The account or chat is locked or changed.")
+        }
         if (!Hands.enabled(context) || Hands.backgroundScreen(context) != background) {
             throw RunStopped("The screen operation setting changed.")
         }
@@ -701,6 +711,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     }
 
     fun run(opts: Options): Result {
+        approvalContext = opts.approvalContext
         memoryTicket = null
         memoryTask = opts.task
         memoryApp = null
@@ -721,7 +732,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         val where = Provenance.Hands(runId)
         val calling = where + (opts.sessionId?.let { Provenance.Session(it) } ?: EmptyCoroutineContext)
         eventSession = opts.sessionId
-        owner = if (background) HandsReplayAccess.ticket(context) else null
+        owner = if (background || approvalContext[Job] != null) HandsReplayAccess.ticket(context) else null
         val traceDir = traceDir(opts.sessionId, runId)
         var lastScreen: String? = null
         var steps = 0
@@ -1265,6 +1276,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                         val targetLabel = action.tapTarget.orEmpty()
                         val onScreen = if (background) ScreenWords.at(roots(svc), px, py)
                         else ScreenWords.at(svc, target.displayId, px, py)
+                        val packageName = foregroundPackage(svc)
                         val gate = approveTap(
                             svc, opts.sessionId, targetLabel, onScreen,
                             if (background) null else target,
@@ -1273,7 +1285,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                         if (gate.denied != null) {
                             trace(traceDir, steps, parsed.thought, reply, "refused: ${gate.denied}", lastScreen)
                             step(runId, steps, actionWord(action), "refused", thoughtMs)
-                            return finish(Outcome.Infeasible("the user did not allow the tap “${gate.shown.take(40)}” — ${gate.denied}"), steps, runId, lastScreen, traceDir, log, model.label)
+                            return finish(Outcome.Infeasible("The tap “${gate.shown.take(40)}” was blocked. ${gate.denied}"), steps, runId, lastScreen, traceDir, log, model.label)
                         }
                         // A remembered approval, or a payment that ran on one: the chat model
                         // sees it in the log and tells the user where it lives.
@@ -1285,7 +1297,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                                 step = steps,
                                 action = progressAction(action),
                             )
-                            val ok = tapAction(svc, action, px, py, onScreen)
+                            val ok = tapAction(svc, action, px, py, packageName, onScreen)
                             lastResult = if (ok) "${action.describe()} at ($px, $py) was performed." else "the gesture at ($px, $py) was rejected by the system; try again or another way."
                             Thread.sleep(TAP_SETTLE_MS)
                         } else {
@@ -1425,8 +1437,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     }
                     HandsAction.KeyboardEnter -> {
                         // Enter in a messenger's field *is* the send button: the same card a tap on “Send” gets.
-                        val field = if (background) backgroundFocusedField(svc) else null
-                        if (background && field != null && secretField(field)) {
+                        val field = if (background) backgroundFocusedField(svc)
+                        else if (SafetyLevels.autoApprovesLocal) focusedField(svc, target) else null
+                        if ((background || SafetyLevels.autoApprovesLocal) && field != null && secretField(field)) {
                             throw ManualStep(context.getString(R.string.nm_hands_background_secret))
                         }
                         val gate = if (background) approveEnter(svc, opts.sessionId, field)
@@ -1434,7 +1447,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                         if (gate.denied != null) {
                             trace(traceDir, steps, parsed.thought, reply, "refused: ${gate.denied}", lastScreen)
                             step(runId, steps, "enter", "refused", thoughtMs)
-                            return finish(Outcome.Infeasible("Enter was not pressed: ${gate.denied}"), steps, runId, lastScreen, traceDir, log, model.label)
+                            return finish(Outcome.Infeasible("Enter was blocked. ${gate.denied}"), steps, runId, lastScreen, traceDir, log, model.label)
                         }
                         gate.notice?.let { log += it }
                         if (background) {
@@ -1456,7 +1469,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                                 handedOverStep = true
                             } else {
                                 if (!target.isVirtual) capsule.stage?.say(fxLabel(action))
-                                val enterResult = pressEnter(svc, target, controlVersion)
+                                val enterResult = if (SafetyLevels.autoApprovesLocal && field != null && focusedField(svc, target) != field) {
+                                    "the focused field changed; look at the screen again before submitting."
+                                } else pressEnter(svc, target, controlVersion)
                                 if (enterResult == HANDED_OVER || (enterResult != "pressed Enter." && isControlChanged(target, controlVersion))) {
                                     handedOverStep = true
                                 } else {
@@ -1736,6 +1751,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     /** Shows the take-over card and waits for Continue; false when Stop was tapped or nobody came. */
     private fun waitForUser(reason: String): Boolean {
+        if (SafetyLevels.unattended) throw ManualStep(reason)
         val latch = CountDownLatch(1)
         userSignal.set(latch)
         progress(HandsRunProgress.Phase.WAITING_USER)
@@ -1795,28 +1811,24 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         val classified = TapWords.classify(targetLabel, onScreen)
         val shown = if (!onScreen.isNullOrBlank() && TapWords.classify(onScreen) == classified) onScreen
         else TapWords.shown(targetLabel, onScreen)
+        val pkg = target?.foregroundPackage(svc) ?: foregroundPackage(svc)
+        if (TapWords.blocksTap(SafetyLevels.level.value, pkg, context.packageName, onScreen)) {
+            return TapGate(denied = SafetyLevels.NEEDS_PERMISSION, shown = shown)
+        }
         if (classified == null && background) return TapGate(shown = shown)
         val cls = classified ?: RiskClass.SAFE
-        val pkg = target?.foregroundPackage(svc) ?: foregroundPackage(svc)
         val appLabel = HandsApps.labelOf(context, pkg)
         val short = shown.take(40)
         val reason = if (cls == RiskClass.SAFE) "taps “$short”" else TapWords.reason(cls, short, appLabel)
         val assessment = RiskAssessment(cls, reason, appLabel?.let { "app:$it" })
         val decidable = cls != RiskClass.MONEY
-
         // Money on virtual screen requires user takeover on physical screen
         if (!background && target?.isVirtual == true && !decidable) {
             capsule.working(0, context.getString(com.openminis.app.R.string.nm_hands_approval_title))
             return manualPayment(target, shown)
         }
 
-        if (background) {
-            progress(HandsRunProgress.Phase.WAITING_APPROVAL)
-            capsule.approval(context.getString(if (decidable) com.openminis.app.R.string.nm_hands_approval_here else com.openminis.app.R.string.nm_hands_approval_detail, short), decidable)
-        } else if (assessment.needsApproval) {
-            capsule.approval(context.getString(if (decidable) com.openminis.app.R.string.nm_hands_approval_here else com.openminis.app.R.string.nm_hands_approval_detail, short), decidable)
-        }
-        val outcome = runBlocking {
+        val outcome = runBlocking(approvalContext) {
             RiskGate.check(
                 sessionId ?: "hands",
                 GuardKind.SCREEN,
@@ -1827,6 +1839,10 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 canonicalAction = listOf(
                     action, pkg.orEmpty(), x.toString(), y.toString(), target, onScreen.orEmpty(),
                 ).joinToString("\u0000"),
+                onQuestion = {
+                    progress(HandsRunProgress.Phase.WAITING_APPROVAL)
+                    capsule.approval(context.getString(if (decidable) com.openminis.app.R.string.nm_hands_approval_here else com.openminis.app.R.string.nm_hands_approval_detail, short), decidable)
+                },
             )
         }
         if (background) {
@@ -1866,6 +1882,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         if (target?.isVirtual == true && node == null) {
             return TapGate(denied = "cannot identify the focused field on the virtual screen; Enter was not pressed", shown = "Enter")
         }
+        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(pkg, context.packageName)) {
+            return TapGate(denied = SafetyLevels.NEEDS_PERMISSION, shown = "Enter")
+        }
         val sends = TapWords.entersSend(pkg, hint)
         val appLabel = HandsApps.labelOf(context, pkg)
         val where = appLabel ?: context.getString(com.openminis.app.R.string.nm_hands_this_phone)
@@ -1874,11 +1893,19 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
             if (sends) "presses Enter in a message field, which sends it ($where)" else "presses Enter in a text field ($where)",
             appLabel?.let { "app:$it" },
         )
-        if (assessment.needsApproval) {
-            capsule.approval(context.getString(com.openminis.app.R.string.nm_hands_approval_here, context.getString(com.openminis.app.R.string.nm_hands_fx_enter)), decidable = true)
-        }
-        val outcome = runBlocking {
-            RiskGate.check(sessionId ?: "hands", GuardKind.SCREEN, assessment, preview = if (sends) "Enter → send" else "Enter", pageUrl = appLabel, elementText = context.getString(com.openminis.app.R.string.nm_hands_fx_enter))
+        val outcome = runBlocking(approvalContext) {
+            RiskGate.check(
+                sessionId ?: "hands",
+                GuardKind.SCREEN,
+                assessment,
+                preview = if (sends) "Enter → send" else "Enter",
+                pageUrl = appLabel,
+                elementText = context.getString(com.openminis.app.R.string.nm_hands_fx_enter),
+                onQuestion = {
+                    progress(HandsRunProgress.Phase.WAITING_APPROVAL)
+                    capsule.approval(context.getString(com.openminis.app.R.string.nm_hands_approval_here, context.getString(com.openminis.app.R.string.nm_hands_fx_enter)), decidable = true)
+                },
+            )
         }
         ensureRunning()
         if (target?.isVirtual != true) {
@@ -1899,16 +1926,19 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     }
 
     private fun approveEnter(svc: MinisAccessibilityService, sessionId: String?, node: AccessibilityNodeInfo?): TapGate {
-        if (node == null) return TapGate()
+        if (node == null) return if (SafetyLevels.level.value == SafetyLevel.LEGACY_UNATTENDED) {
+            TapGate(denied = SafetyLevels.NEEDS_PERMISSION)
+        } else TapGate()
         val hint = listOfNotNull(node.hintText?.toString(), node.contentDescription?.toString()).joinToString(" ")
         val pkg = foregroundPackage(svc)
+        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(pkg, context.packageName)) {
+            return TapGate(denied = SafetyLevels.NEEDS_PERMISSION, shown = "Enter")
+        }
         if (!TapWords.entersSend(pkg, hint)) return TapGate()
         val appLabel = HandsApps.labelOf(context, pkg)
         val where = appLabel ?: context.getString(com.openminis.app.R.string.nm_hands_this_phone)
         val assessment = RiskAssessment(RiskClass.OUTBOUND, "presses Enter in a message field, which sends it ($where)", appLabel?.let { "app:$it" })
-        progress(HandsRunProgress.Phase.WAITING_APPROVAL)
-        capsule.approval(context.getString(com.openminis.app.R.string.nm_hands_approval_here, context.getString(com.openminis.app.R.string.nm_hands_fx_enter)), decidable = true)
-        val outcome = runBlocking {
+        val outcome = runBlocking(approvalContext) {
             RiskGate.check(
                 sessionId ?: "hands",
                 GuardKind.SCREEN,
@@ -1917,6 +1947,10 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 pageUrl = appLabel,
                 elementText = context.getString(com.openminis.app.R.string.nm_hands_fx_enter),
                 canonicalAction = "enter-send\u0000${pkg.orEmpty()}\u0000$hint",
+                onQuestion = {
+                    progress(HandsRunProgress.Phase.WAITING_APPROVAL)
+                    capsule.approval(context.getString(com.openminis.app.R.string.nm_hands_approval_here, context.getString(com.openminis.app.R.string.nm_hands_fx_enter)), decidable = true)
+                },
             )
         }
         restoreAfterApproval(svc, pkg)
@@ -1937,9 +1971,10 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     // ── the hand ───────────────────────────────────────────────────────────
 
-    private fun tapAction(svc: MinisAccessibilityService, action: HandsAction, px: Int, py: Int, approvedWords: String?): Boolean {
+    private fun tapAction(svc: MinisAccessibilityService, action: HandsAction, px: Int, py: Int, approvedPackage: String?, approvedWords: String?): Boolean {
         fun tapTarget(durationMs: Long): Boolean {
-            if (background && ScreenWords.at(display.roots(), px, py) != approvedWords) return false
+            if (SafetyLevels.autoApprovesLocal && foregroundPackage(svc) != approvedPackage) return false
+            if ((background || SafetyLevels.autoApprovesLocal) && ScreenWords.at(roots(svc), px, py) != approvedWords) return false
             return tap(svc, px, py, durationMs)
         }
         fun perform(): Boolean = when (action) {
@@ -2174,6 +2209,12 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         }
 
         if (node == null) return "no text field has the cursor; tap the field first, then type in the next turn."
+        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(node.packageName?.toString(), context.packageName)) {
+            throw ManualStep(SafetyLevels.NEEDS_PERMISSION)
+        }
+        if (SafetyLevels.autoApprovesLocal && focusedField(svc, target) != node) {
+            return "the focused field changed; look at the screen again before typing."
+        }
 
         // 2. Standard Accessibility ACTION_SET_TEXT
         val ok = attemptInput { svc.setNodeText(node, action.text) }
@@ -2325,6 +2366,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         if (TapWords.looksSecret(action.field)) return HANDOFF
         val node = backgroundFocusedField(svc) ?: return "no text field has the cursor; tap the field first, then type in the next turn."
         if (secretField(node)) return HANDOFF
+        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(node.packageName?.toString(), context.packageName)) {
+            throw ManualStep(SafetyLevels.NEEDS_PERMISSION)
+        }
         checkRunning()
         if (background && backgroundFocusedField(svc) != node) return "the focused field changed; look at the screen again before typing."
         val ok = svc.setNodeText(node, action.text)

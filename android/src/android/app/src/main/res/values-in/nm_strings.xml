@@ -1593,4 +1593,26 @@
     <string name="nm_hands_wireless_repair_sub">Sandingkan ulang jika Android menghapus perangkat tersanding atau otorisasi kedaluwarsa</string>
     <string name="nm_codex_catalogue_fallback">Daftar model Codex tidak dapat diperbarui. Model tersimpan atau bawaan ditampilkan.</string>
     <string name="nm_chat_setup_failed">Pesan tidak dapat disiapkan. Pastikan percakapan masih ada dan perangkat memiliki ruang kosong.</string>
+
+    <!-- Official service announcements. -->
+    <string name="nm_announcements_title">Pengumuman</string>
+    <string name="nm_announcements_official">Pengumuman resmi</string>
+    <string name="nm_announcements_dismiss">Sembunyikan pengumuman</string>
+    <string name="nm_announcements_back">Kembali</string>
+    <string name="nm_announcements_refresh">Muat ulang</string>
+    <string name="nm_announcements_unavailable">Pengumuman tidak dapat dimuat ulang. Coba lagi nanti.</string>
+    <string name="nm_announcements_empty">Belum ada pengumuman.</string>
+    <string name="nm_announcements_close">Tutup</string>
+
+    <!-- Safety level -->
+    <string name="nm_safety_level">Tingkat keamanan</string>
+    <string name="nm_safety_cautious">Hati-hati</string>
+    <string name="nm_safety_balanced">Seimbang</string>
+    <string name="nm_safety_unattended">Tanpa pengawasan</string>
+    <string name="nm_safety_cautious_detail">Konfirmasikan tindakan sensitif dan pemasangan perangkat lunak.</string>
+    <string name="nm_safety_balanced_detail">Gunakan aturan dan izin tersimpan seperti biasa.</string>
+    <string name="nm_safety_unattended_detail">Jalankan tindakan lokal tanpa konfirmasi, termasuk saat pertama kali. Izin sistem dan tindakan yang dilindungi tetap memerlukan persetujuan terpisah.</string>
+    <string name="nm_safety_unattended_upgrade">Setelan sebelumnya masih berlaku. Pilih Tanpa pengawasan agar tindakan lokal baru berjalan tanpa konfirmasi.</string>
+    <string name="nm_risk_decline_reason">Alasan menolak (opsional)</string>
+    <string name="nm_risk_previous_decline">Alasan sebelumnya: %1$s</string>
 </resources>

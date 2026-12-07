@@ -583,7 +583,7 @@ fun ChatScreen(
         }
         if (hasPerm()) return@ensure true
         var result = com.openminis.app.offload.OffloadPermissionManager
-            .requestAndroidPermission(listOf(perm))
+            .requestAndroidPermission(listOf(perm), userInitiated = true) // nanoMuse: the user tapped the microphone.
         if (result == com.openminis.app.offload.OffloadPermissionManager
                 .AndroidPermissionResult.DENIED &&
             com.openminis.app.offload.OffloadPermissionManager.pollForPermissionGrant(hasPerm)
@@ -604,6 +604,7 @@ fun ChatScreen(
                     positiveLabel = context.getString(R.string.mic_permission_open_settings),
                     negativeLabel = context.getString(R.string.mic_permission_cancel),
                 ),
+                userInitiated = true, // nanoMuse: the user tapped the microphone.
                 check = hasPerm,
             )
         }
@@ -2332,6 +2333,8 @@ fun ChatScreen(
         containerColor = nmChatBackground, // nanoMuse: chat-only canvas
         contentWindowInsets = WindowInsets(0),
         topBar = {
+            // nanoMuse: measured notice height also insets the transcript below the header.
+            Column {
             // nanoMuse: the header is an overlay. The list slides underneath and
             // the scrim melts it away: a soft shade at the top edge dissolving
             // to clear, never a bar.
@@ -3112,6 +3115,11 @@ fun ChatScreen(
                 },
             )
             } // nanoMuse: close the header-fade wrapper
+            // nanoMuse: official service notices stay outside conversation messages.
+            if (nmHome?.isMainChat == true && nmConversationVisible) {
+                io.github.nanomuse.ui.community.AnnouncementBanner()
+            }
+            }
         },
         // nanoMuse: raise the snackbar above the floating bottom pill
         snackbarHost = { SnackbarHost(snackbarHostState, Modifier.padding(bottom = nmSnackbarBottomPad)) },
