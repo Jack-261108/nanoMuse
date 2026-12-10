@@ -87,7 +87,8 @@ object RiskGate {
     private val awaiters = HashMap<String, Continuation<RiskDecision>>()
     private val timeouts = HashMap<String, Job>()
     private val mutex = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Lazy so a test that loads this object before installing its Main dispatcher still works.
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     /** Posts a notification when the app is backgrounded; returns true if it did. Wired in MinisApp. */
     @Volatile var backgroundNotifier: ((RiskRequest) -> Boolean)? = null
