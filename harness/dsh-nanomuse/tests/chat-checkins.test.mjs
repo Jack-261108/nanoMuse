@@ -68,10 +68,10 @@ test('an offline background tick delivers the due commitment in the original cha
   rooms.store = await rooms.read()
   await rooms.tick()
   assert.deepEqual(rooms.checkInMessages(), [sent])
-  const pc = { get: key => key === 'nanomuseRooms' ? rooms : { inspect: async () => ({ events: [
-    { type: 'user/message', time: now + 1, data: { source: { kind: 'user' }, id: 'reply' } },
+  const pc = { get: key => key === 'nanomuseRooms' ? rooms : { events: async () => ({ records: [
+    { type: 'event', event: { type: 'user/message', time: now + 1, data: { source: { kind: 'user' }, id: 'reply' } } },
   ] }) } }
-  const projected = await Cloud.prototype.remoteLines.call({ cached: () => ({}) }, pc, 'museum', false)
+  const projected = await Cloud.prototype.remoteLines.call({ cached: () => ({}), sessionEvents: Cloud.prototype.sessionEvents }, pc, 'museum', false)
   assert.equal(projected.lines[0].id, sent.id)
   assert.equal(projected.lines[0].before, '13:input-messagereply')
   assert.equal(projected.lines[0].localCheckIn, true)

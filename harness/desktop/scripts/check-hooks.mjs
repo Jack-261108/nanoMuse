@@ -83,14 +83,16 @@ export function findIn(roots, needles, spellings = new Map()) {
 }
 
 /**
- * The ways a source of ours *sets* a `data-*` attribute, as opposed to styling it: the name
- * quoted (`setAttribute('data-nm-muse'`, `'data-nm-muse': ''` in JSX) or the camel-cased
- * `dataset` form (`dataset.nmMuse`, `dataset['nmMuse']`). A selector (`[data-nm-muse]`) is
- * neither, so the stylesheet, which names every hook it leans on, vouches for none of them.
+ * 只承认写入属性的形式。读取属性或订阅它的变化不能证明页面设置了该属性。
  */
 export function setterSpellings(attribute) {
   const camel = attribute.slice("data-".length).replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
-  return [`'${attribute}'`, `"${attribute}"`, `\`${attribute}\``, `dataset.${camel}`, `dataset['${camel}']`, `dataset["${camel}"]`];
+  const writes = [`dataset.${camel} =`];
+  for (const quote of ["'", '"', "`"]) {
+    const name = `${quote}${attribute}${quote}`;
+    writes.push(`setAttribute(${name},`, `toggleAttribute(${name}`, `${name}:`, `dataset[${quote}${camel}${quote}] =`);
+  }
+  return writes;
 }
 
 /**

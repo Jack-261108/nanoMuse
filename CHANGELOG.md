@@ -12,7 +12,18 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ### Desktop
 
+- Moved nanoMuse Desktop and `dsh-nanomuse` to DeepSeek Harness 0.2.2-rc.5. The preset added time context, scheduling, office tools and model selection for subagents.
+- Kept the Windows window controls clear of the headers for both new and existing tasks.
+
+- Fixed the `next() called multiple times` error on DeepSeek Harness 0.2.2. The desktop now retries an approved screen action once, keeps its screenshot and respects cancellation and timeouts.
+- Fixed a migration prompt that could appear when trying to fork a cleared conversation.
+
 ### Android
+
+- Removed the virtual screen, floating preview, wireless debugging pairing and privileged display helper. Hands now operates only the phone's main screen and still supports ADB Keyboard through Shizuku.
+- Fixed missed ADB Keyboard input when the field or keyboard took time to become ready. Hands now checks the text after typing, reports the input method and avoids repeating an unverified write.
+- Fixed text entry and Enter so they stop when the focused field changes. Applied the same protected screen checks to ADB Keyboard as to accessibility input in Unattended mode.
+- Fixed repeated requests for declined screen actions. The capsule now shows the waiting glow during approval and resumes at the current step.
 
 ### iOS
 

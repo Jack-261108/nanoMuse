@@ -130,10 +130,8 @@ android {
     }
 
     buildFeatures {
-        aidl = true // nanoMuse: a display-only binder for the authorized Shizuku service.
         compose = true
         buildConfig = true
-        aidl = true // nanoMuse: support shell service IPC for virtual screen
     }
 
     androidResources {

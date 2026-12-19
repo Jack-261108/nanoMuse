@@ -169,13 +169,8 @@ html[data-nm-platform='win32']:not([data-nm-fullscreen]) .nm-ob-pager { top: 48p
    with actions at its right end keeps their width free. --nm-caption-inset is that width, read
    from the window's title bar area (0 in a plain browser); every bar below adds it to the end
    padding its own rule sets, so when a base rule's right padding changes, change it here too.
-   The split pane's bars start below its 44px top and get nothing. Schedules' title row clears them
-   only while no task is open: an open task's detail then takes the top right, and as a narrow
-   column its tab bar moves down by --nm-caption-height, the caption buttons' height, instead of
-   giving up their width (that rule sets the bar's top padding outright; the harness's own is 0).
-   The harness's bars are found by its data-* hooks; the two schedule rules also rely on its
-   data-testid and a class-name stem (_pageHeading) as of dsh 0.2.0-rc.2, which
-   harness/desktop/scripts/prepare-dsh.mjs installs by exact version with no lock file.
+   分栏的顶部已有空间。任务列表通过 _pageHeading 避开窗口按钮。打开详情或新建任务时，
+   将共用的 _detailTabsBar 整行下移，保留标题和按钮的可用高度。
    harness/desktop/scripts/check-hooks.mjs reads every data-* hook, test id and class stem out of
    this file and looks for each in the staged dsh; the desktop and harness workflows run it, so a
    version that renamed one fails the build instead of leaving a rule that matches nothing. */
@@ -188,7 +183,7 @@ html[data-nm-platform='win32']:not([data-nm-fullscreen]) .nm-pf-top { padding-in
 html[data-nm-platform='win32']:not([data-nm-fullscreen]) .nm-fr-gear { right: calc(16px + var(--nm-caption-inset)); }
 html[data-nm-platform='win32']:not([data-nm-fullscreen]) [data-plugin-panel] > header[data-window-drag] { padding-inline-end: var(--nm-caption-inset); }
 html[data-nm-platform='win32']:not([data-nm-fullscreen]) [data-testid="task-manager-page"]:not(:has(> aside)) [class*="_pageHeading"] { padding-inline-end: var(--nm-caption-inset); }
-html[data-nm-platform='win32']:not([data-nm-fullscreen]) [data-testid="task-manager-page"] > aside > div:has(> [role="tablist"] > [data-detail-tab]) { padding-top: var(--nm-caption-height); }
+html[data-nm-platform='win32']:not([data-nm-fullscreen]) [data-testid="task-manager-page"] > aside > [class*="_detailTabsBar"] { margin-top: var(--nm-caption-height); }
 html[data-nm-platform='win32']:not([data-nm-fullscreen]) [data-sidebar-right-panel] [data-dockkit-strip]:has(> [data-dockkit-strip-chrome]) { padding-inline-end: calc(6px + var(--nm-caption-inset)); }
 .nm-rail-avatar { width: 44px; height: 44px; margin: 2px 0 10px; border: 0; padding: 0; border-radius: 50%; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .nm-rail-avatar:focus-visible { outline: 2px solid var(--nm-accent); outline-offset: 2px; }

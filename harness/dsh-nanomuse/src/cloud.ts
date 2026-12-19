@@ -31,12 +31,14 @@ import { ApprovalDesk, appLabel, appOf, type ApprovalScope, isOwnApp, checkForUp
 import { arch, homedir, hostname, release, type, userInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
-import { Service, type Context } from '@deepseek-ai/cordis'
+import { Service, type Context, type Events } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-settings'
-import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
-import { createUserMessage, type ContentBlock, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, type ToolDispatchExecution, type ToolExecutionResult, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { toolErrorMessage } from '@deepseek-ai/dsh-tools/pipeline'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { createUserMessage, HarnessError, type ContentBlock, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId, AgentCancelCause } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -1328,64 +1330,7 @@ export default class NanomuseCloud extends Service {
         },
       }), 'nanomuse cloud: safety level context')
     })
-    this.ctx.inject(['tools'], (ctx) => {
-      ctx.on('tools/execute', async (exec, next) => {
-        const sessionId = String(exec.agent?.session.id ?? '')
-        const callKey = `${sessionId}\n${exec.callId}`
-        try {
-          const result = await next()
-          const refusal = this.refusalFeedback.get(callKey)
-          const lead = refusal?.previous ? 'Unattended mode skipped this action. Earlier user feedback for it:' : 'The user refused this action. Their reason:'
-          return result.isError && refusal
-            ? unattendedRefusal(`${lead} ${JSON.stringify(refusal.reason)}. Continue with other authorized work.`)
-            : result
-        } finally {
-          this.refusalFeedback.delete(callKey)
-        }
-      }, true)
-      ctx.on('tools/execute', async (exec, next) => {
-        if (!isHandsTool(exec.name)) {
-          const result = await next()
-          if (result.isError && this.decided.get(`${exec.agent?.session.id ?? ''}\n${exec.callId || exec.name}`)?.by === 'policy') {
-            return unattendedRefusal(UNATTENDED_APPROVAL)
-          }
-          return result
-        }
-        // Our own re-dispatch of a step the person just agreed to: the stage already follows the outer call.
-        if (!this.noNewApprovals() && exec.parent !== undefined && confirmationOf(exec.arguments) !== undefined) return next()
-        const sessionId = exec.agent?.session.id ?? ''
-        // The agent hands the screen to the person (C1): a hold until they say Done, then a fresh look.
-        if (exec.name === 'mcp__nanomuse__computer_act' && handOverOf(exec.arguments)) {
-          return await this.handleScreenHandOver(sessionId, exec, handOverOf(exec.arguments) ?? '') as Awaited<ReturnType<typeof next>>
-        }
-        // While the person has the screen, the hands wait rather than fail.
-        if (this.holdDesk.on(sessionId)) await this.holdDesk.wait(sessionId)
-        this.began(exec.callId, exec.name, exec.arguments, sessionId)
-        if (exec.name === 'mcp__nanomuse__computer_act') this.acted(stageAction(exec.arguments), sessionId, exec.callId)
-        else if (exec.name === 'mcp__nanomuse__computer_screen') this.acted({ kind: 'look', label: '', text: '', x: -1, y: -1, x2: -1, y2: -1, dy: 0, at: Date.now() }, sessionId, exec.callId)
-        const startedAt = Date.now()
-        try {
-          let result = await (exec.name === 'mcp__nanomuse__computer_act'
-            ? this.dispatchScreenStep(ctx, exec, next)
-            : next())
-          let outcome: 'ok' | 'failed' | 'refused' = result.isError ? 'failed' : 'ok'
-          if (exec.name === 'mcp__nanomuse__computer_act' && result.isError) {
-            const refused = refusalOf(result)
-            if (refused) {
-              result = await this.confirmStep(ctx, exec, refused, next)
-              outcome = result.isError ? 'refused' : 'ok'
-            }
-          }
-          if (exec.name.startsWith('mcp__nanomuse__computer_') && !result.isError) this.frameFromMcp(result.value, sessionId, exec.callId)
-          // A black capture (macOS: Screen Recording missing for the app, or granted after it started) puts a relaunch notice up.
-          if (exec.name.startsWith('mcp__nanomuse__computer_') && result.isError && isBlack(errorText(result))) this.sawBlackScreen()
-          if (exec.name.startsWith('mcp__nanomuse__computer_')) this.noteHandsStep(sessionId, exec.name === 'mcp__nanomuse__computer_screen' ? 'look' : stageAction(exec.arguments).kind, outcome, Date.now() - startedAt)
-          return result
-        } finally {
-          this.ended(exec.callId)
-        }
-      })
-    })
+    this.ctx.inject(['tools'], (ctx) => this.installToolHooks(ctx))
     // The trajectory (0.1.40): the model's words before a step, and the turn's end closing the
     // run; the same end lets go of the screen (the glow and the capsule outside the window).
     this.ctx.effect(
@@ -4495,6 +4440,74 @@ export default class NanomuseCloud extends Service {
     }
   }
 
+  private installToolHooks(ctx: Context): void {
+    const retrying = new WeakSet<ToolDispatchExecution>()
+    ctx.on('tools/execute', async (exec, next) => {
+      if (retrying.has(exec)) return next()
+      const sessionId = String(exec.agent?.session.id ?? '')
+      const callKey = `${sessionId}\n${exec.callId}`
+      try {
+        const result = await next()
+        const refusal = this.refusalFeedback.get(callKey)
+        const lead = refusal?.previous ? 'Unattended mode skipped this action. Earlier user feedback for it:' : 'The user refused this action. Their reason:'
+        return result.isError && refusal
+          ? unattendedRefusal(`${lead} ${JSON.stringify(refusal.reason)}. Continue with other authorized work.`)
+          : result
+      } finally {
+        this.refusalFeedback.delete(callKey)
+      }
+    }, true)
+    const cloud = this
+    ctx.on('tools/execute', async function (exec, next) {
+      if (retrying.has(exec)) return next()
+      if (!isHandsTool(exec.name)) {
+        const result = await next()
+        if (result.isError && cloud.decided.get(`${exec.agent?.session.id ?? ''}\n${exec.callId || exec.name}`)?.by === 'policy') {
+          return unattendedRefusal(UNATTENDED_APPROVAL)
+        }
+        return result
+      }
+      const sessionId = exec.agent?.session.id ?? ''
+      // The agent hands the screen to the person (C1): a hold until they say Done, then a fresh look.
+      if (exec.name === 'mcp__nanomuse__computer_act' && handOverOf(exec.arguments)) {
+        return await cloud.handleScreenHandOver(sessionId, exec, handOverOf(exec.arguments) ?? '') as Awaited<ReturnType<typeof next>>
+      }
+      // While the person has the screen, the hands wait rather than fail.
+      if (cloud.holdDesk.on(sessionId)) await cloud.holdDesk.wait(sessionId)
+      cloud.began(exec.callId, exec.name, exec.arguments, sessionId)
+      if (exec.name === 'mcp__nanomuse__computer_act') cloud.acted(stageAction(exec.arguments), sessionId, exec.callId)
+      else if (exec.name === 'mcp__nanomuse__computer_screen') cloud.acted({ kind: 'look', label: '', text: '', x: -1, y: -1, x2: -1, y2: -1, dy: 0, at: Date.now() }, sessionId, exec.callId)
+      const startedAt = Date.now()
+      try {
+        let result = await (exec.name === 'mcp__nanomuse__computer_act'
+          ? cloud.dispatchScreenStep(ctx, exec, next)
+          : next())
+        let outcome: 'ok' | 'failed' | 'refused' | 'stopped' = result.isError ? 'failed' : 'ok'
+        if (exec.name === 'mcp__nanomuse__computer_act' && result.isError) {
+          const refused = refusalOf(result)
+          if (refused) {
+            retrying.add(exec)
+            try {
+              result = await cloud.confirmStep(ctx, exec, refused, this)
+            } finally {
+              retrying.delete(exec)
+            }
+            if (!result.isError) outcome = 'ok'
+            else if (result.error.info?.name === 'AbortError') outcome = 'stopped'
+            else outcome = result.error.info?.code === 'REJECTED' ? 'refused' : 'failed'
+          }
+        }
+        if (exec.name.startsWith('mcp__nanomuse__computer_') && !result.isError) cloud.frameFromMcp(result.value, sessionId, exec.callId)
+        // A black capture (macOS: Screen Recording missing for the app, or granted after it started) puts a relaunch notice up.
+        if (exec.name.startsWith('mcp__nanomuse__computer_') && result.isError && isBlack(errorText(result))) cloud.sawBlackScreen()
+        if (exec.name.startsWith('mcp__nanomuse__computer_')) cloud.noteHandsStep(sessionId, exec.name === 'mcp__nanomuse__computer_screen' ? 'look' : stageAction(exec.arguments).kind, outcome, Date.now() - startedAt)
+        return result
+      } finally {
+        cloud.ended(exec.callId)
+      }
+    })
+  }
+
   /** Pass the local no-prompt mode to a runtime that can check the input's destination. */
   private async dispatchScreenStep(ctx: Context, exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
     if (!this.noNewApprovals() || !unattendedScreenInput(exec.arguments)) return next()
@@ -4529,15 +4542,19 @@ export default class NanomuseCloud extends Service {
    * Without the secret (a hand-made dsh profile) the server takes `confirmed: true`, so
    * that is what the re-dispatch carries; either way the model never confirms on its own.
    *
-   * The second run goes through the *same* execution (`exec` with the ticket added to its
-   * arguments, then `next()` once more) rather than a nested `tools.execute`: the registry
-   * re-renders a wrapper-authored result from its value through the tool's text projection,
-   * and the MCP bridge keeps the admitted screenshot of a result keyed by the execution it
-   * ran for — a nested call's picture never reached the model (0.1.37: "Image didn't come
-   * through" after every approved step). The arguments the model wrote are put back after.
+   * Cordis 的 next 只能调用一次。用原作用域重新运行执行中间件，保留 MCP 用来关联截图的
+   * exec 对象。确认票据只传给工具，外层管线仍用原参数校验和投影结果。
    */
-  private async confirmStep(ctx: Context, exec: ToolDispatchExecution, refused: string, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
+  private async confirmStep(
+    ctx: Context, exec: ToolDispatchExecution, refused: string, scope: ThisParameterType<Events['tools/execute']>,
+  ): Promise<ToolExecutionResult> {
     if (this.noNewApprovals()) return unattendedRefusal(UNATTENDED_APPROVAL)
+    const caller = exec.signal
+    const failed = (message: string, info?: { name: string; code: string }): ToolExecutionResult => ({
+      isError: true, error: { message, ...(info && { info }) }, content: [{ type: 'text', text: `Error: ${message}` }],
+    })
+    const cancelled = () => failed('tool call aborted before dispatch', { name: 'AbortError', code: TOOL_ABORTED_BEFORE_DISPATCH })
+    if (caller.aborted) return cancelled()
     const approval = ctx.get('approval')
     if (!approval || !exec.agent) return declined(refused, 'approval is not available here')
     const step = refused.replace(/\.\s+(The person has to agree|Ask the person)[\s\S]*$/, '').trim()
@@ -4549,11 +4566,35 @@ export default class NanomuseCloud extends Service {
       displayReason: { en: `On this computer's screen: ${step}`, zh: `在这台电脑的屏幕上：${step}` },
       signal: exec.signal,
     })
+    if (caller.aborted) return cancelled()
     if (this.noNewApprovals()) return unattendedRefusal(UNATTENDED_APPROVAL)
     if (outcome !== 'allowed-once') return declined(step, outcome)
-    const args = exec.arguments && typeof exec.arguments === 'object' && !Array.isArray(exec.arguments) ? (exec.arguments as Record<string, unknown>) : {}
-    const secret = process.env.NANOMUSE_MCP_CONFIRM?.trim()
-    return this.dispatchWithTicket(exec, secret ? confirmTicket(secret, args) : true, next)
+    return ctx.waterfall(scope, 'tools/execute', exec, async (): Promise<ToolExecutionResult> => {
+      const upstream = exec.signal
+      if (caller.aborted || upstream.aborted) return cancelled()
+      if (this.noNewApprovals()) return unattendedRefusal(UNATTENDED_APPROVAL)
+      const tool = ctx.tools.executable(exec.name, exec.agent, exec.toolSet)
+      if (!tool) return declined(step, 'the tool is no longer available')
+      const args = exec.arguments as Record<string, unknown>
+      const secret = process.env.NANOMUSE_MCP_CONFIRM?.trim()
+      const confirmed = secret ? confirmTicket(secret, args) : true
+      const signal = caller === upstream ? caller : AbortSignal.any([caller, upstream])
+      exec.signal = signal
+      try {
+        const value = await tool.execute(Object.freeze({ ...args, confirmed }), exec as ToolRunContext) as JsonValue
+        if (signal.aborted) return failed('tool call aborted', { name: 'AbortError', code: TOOL_ABORTED })
+        return { isError: false, value, content: tool.output.render(args, value) }
+      } catch (error) {
+        const message = toolErrorMessage(error)
+        if (error instanceof HarnessError) return failed(message, { name: error.name, code: error.code })
+        if (signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))) {
+          return failed(message, { name: 'AbortError', code: TOOL_ABORTED })
+        }
+        return failed(message)
+      } finally {
+        exec.signal = upstream
+      }
+    })
   }
 
   private async dispatchWithTicket(exec: ToolDispatchExecution, confirmed: string | true, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
@@ -4700,15 +4741,26 @@ export default class NanomuseCloud extends Service {
     return entry
   }
 
+  /** Every event of one ordinary session, oldest first, for the title, sync lines and prompt keys. */
+  private async sessionEvents(ctx: Context, sessionId: SessionId): Promise<ReadonlyArray<{ type: string; seq: number; time: number; data: unknown }>> {
+    const controller = ctx.get('sessionController')
+    if (!controller) throw new Error('the session controller is not available')
+    const page = await controller.events(
+      { address: { kind: 'session', sessionId }, maxMessages: Number.MAX_SAFE_INTEGER },
+      AbortSignal.timeout(60_000),
+    )
+    return page.records.map((record) => record.event)
+  }
+
   /** The session's title as the chats column shows it: the latest `session/title` event, else its first prompt. */
   private async sessionTitle(ctx: Context, sessionId: SessionId, updatedAt: number): Promise<string> {
     const entry = this.cached(String(sessionId))
     if (entry.title && entry.title.at === updatedAt) return entry.title.title
     try {
-      const inspection = await ctx.sessionController.inspect(sessionId)
+      const events = await this.sessionEvents(ctx, sessionId)
       let title = ''
       let first = ''
-      for (const event of inspection.events as ReadonlyArray<{ type: string; data: unknown }>) {
+      for (const event of events) {
         if (event.type === 'session/title') title = String((event.data as { title?: string }).title ?? '')
         else if (!first && event.type === 'user/message' && (event.data as { source?: { kind?: string } }).source?.kind === 'user') first = textOf((event.data as { content?: readonly ContentBlock[] }).content)
       }
@@ -4725,7 +4777,7 @@ export default class NanomuseCloud extends Service {
     const entry = this.cached(sessionId)
     if (entry.lines) return entry.lines
     try {
-      const inspection = await ctx.sessionController.inspect(sessionId as SessionId)
+      const events = await this.sessionEvents(ctx, sessionId as SessionId)
       const lines: SessionLine[] = []
       const extractImages = (content: readonly ContentBlock[] | undefined): LocalMediaAttachment[] => {
         if (!content) return []
@@ -4783,7 +4835,7 @@ export default class NanomuseCloud extends Service {
       // the final assistant text of a turn is the last `assistant/message` before its `turn/end`
       let lastAssistant: SessionLine | undefined
       let turnScreenshots: LocalMediaAttachment[] = []
-      for (const event of inspection.events) {
+      for (const event of events) {
         if (event.type === 'user/message') {
           const data = event.data as unknown as { id?: string; content?: readonly ContentBlock[]; source?: { kind?: string } }
           if (data.source?.kind !== 'user') continue
@@ -4850,8 +4902,8 @@ export default class NanomuseCloud extends Service {
       const sc = ctx.get('sessionController')
       if (sc) {
         try {
-          const inspection = await sc.inspect(sessionId as SessionId)
-          for (const event of inspection.events) {
+          const events = await this.sessionEvents(ctx, sessionId as SessionId)
+          for (const event of events) {
             if (event.type !== 'user/message') continue
             const data = event.data as unknown as { id?: string; source?: { kind?: string } }
             const rawTime = Number((event as { time?: number; timestamp?: number }).time ?? (event as { timestamp?: number }).timestamp ?? 0)

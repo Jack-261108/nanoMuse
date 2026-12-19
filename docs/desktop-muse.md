@@ -35,8 +35,8 @@ decorative, every surface a flat tone one step from its neighbour. It comes from
   top bar has buttons at its right end (Feed, Goals, Library and its file viewer, the
   document editor, the profile panel, the first run, Plugins, Schedules, the right-hand
   dock) leave the caption buttons' width free there, so those buttons sit to the left of
-  them; a task's details, a narrow column at the top right, moves its tabs down below the
-  caption buttons instead. Full screen and the split pane, whose bars start lower, get no
+  them. In the narrow task panel, both the new task title and an existing task's tabs
+  sit below the caption buttons. Full screen and the split pane, whose bars start lower, get no
   extra space.
 - The chats column: a *Search* field with a *···* menu (archived chats), **Main chat**
   (one session that stays at the top, the first one or the one you chose with *Make

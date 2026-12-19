@@ -84,7 +84,7 @@ Legend: **✓** done · **◐** partial (what is missing is in the note) · **�
 | A new conversation bound to one selected computer, with saved context, reconnect recovery and exact Stop | ✓ 1.0.10 | ✓ 1.0.10 | ✓ 1.0.10 | n/a, the runtime is a target rather than a routed client |
 | Online devices in the leading @ picker, above files | ✓ names, icons and qualified IDs for duplicates | ✓ #506 | Not audited here | Not audited here |
 | Hub, inbound: the device answers the others (shell · files · open · screen · notify · task) | ✓ `HubActions` | ◐ info · open · notify · task; shell, files and screen answer *not supported* *(10)* | ✓ `actions.ts` | ✓ the runtime; a browser tab is not a device |
-| Hands: the device's own screen as a hand | ✓; since 1.0.10 compatible apps on Android 14+ can use guided wireless pairing and a separate background display | n/a *(10)* | ✓ Linux X11 (Wayland *(21)*); macOS one window while the person keeps the mouse, per-app grants, glow and capsule out of the shots *(19)*; Windows to be tried *(31)* | n/a |
+| Hands: the device's own screen as a hand | ✓ Main screen only on Android 11+ | n/a *(10)* | ✓ Linux X11 (Wayland *(21)*); macOS one window while the person keeps the mouse, per-app grants, glow and capsule out of the shots *(19)*; Windows to be tried *(31)* | n/a |
 | Report a problem: one tap opens a GitHub issue | ✓ Settings → Account | ✓ About → *Report an issue* | ✓ the corner menu; under the shell a screenshot goes to Downloads and the issue opens filled in | ✓ Settings → Feedback |
 | Installed and latest version, side by side (`nanomuse.cn/dl/index.json` first, GitHub second, a day's cache) | ✓ 0.1.35 Settings → Version | ✓ 0.1.35 Settings → Version | ✓ 0.1.35 About, Settings row | ✓ 0.1.35 Settings |
 | A black capture is an error with the fix (Screen Recording, Wayland), never a picture | n/a | n/a | ✓ 0.1.33 | n/a |
@@ -109,7 +109,7 @@ Legend: **✓** done · **◐** partial (what is missing is in the note) · **�
 | Settings as cards in one order (Models since 0.1.41 · Avatar · Computers · Appearance · … · Version; *Image & video models* kept as a shortcut) | ✓ | ✓ 0.1.35, Models first 0.1.41 | ✓ sections, Models right after General 0.1.41 | ✓ sections |
 | A search in the settings, by a setting's own words | — | — | ✓ the field in the nav | ✓ the field over the sections |
 | Memory as a room | — settings page *(14)* | — | ✓ | ✓ |
-| Stage / browser viewer while the hands work | ✓ stage; since 1.0.10 a background run uses a secure floating preview that retains the last safe frame, and since 1.0.11 offers *Chat only* (default on fresh installs), *Compact pill* and frameless *Live preview* | n/a *(10)* | ✓ the glow and the capsule while the hands work, the run's trajectory in the chat 0.1.40 (a live stage from 0.1.33 to 0.1.39); Allow/Deny, holds 0.1.34 | ✓ browser viewer you can drive 0.1.34 |
+| Stage / browser viewer while the hands work | ✓ stage; the capsule shows the current step and Stop while the hands work | n/a *(10)* | ✓ the glow and the capsule while the hands work, the run's trajectory in the chat 0.1.40 (a live stage from 0.1.33 to 0.1.39); Allow/Deny, holds 0.1.34 | ✓ browser viewer you can drive 0.1.34 |
 | Every working light breathes (2.4 s in, 2.4 s out), none runs; steady under reduce-motion | ✓ round 9: the stage's comet and scan line gone, the capsule's ring and bars breathe | n/a *(10)* | ✓ 0.1.40 | ✓ 0.1.40 |
 | Quick chat (global shortcut) | n/a | n/a | ✓ | n/a |
 | Widgets | ✓ upstream | ✓ upstream | n/a | n/a |

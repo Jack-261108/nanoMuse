@@ -22,9 +22,9 @@ const WEB_APP_ONLY = [
   'data-approval-scroll',
   'data-chat-running',
   'data-clock',
-  'data-detail-tab',
   'data-dockkit-strip',
   'data-dockkit-strip-chrome',
+  'data-ds-dark-theme',
   'data-plugin-panel',
   'data-sidebar-right-expand',
   'data-sidebar-right-panel',
@@ -35,6 +35,7 @@ const WEB_APP_ONLY = [
   'task-manager-page',
   '_bubble',
   '_centerCol',
+  '_detailTabsBar',
   '_endInfo',
   '_frame',
   '_handle',
@@ -58,6 +59,5 @@ test('every hook styles.ts leans on is in the installed dsh packages, set by the
   const own = findIn([join(here, '..', 'src'), join(here, '..', '..', 'desktop', 'src')], unseen, new Map(unseen.map((a) => [a, setterSpellings(a)])))
   const missing = needles.filter((n) => !inDsh.has(n) && !own.has(n))
   assert.deepEqual(missing, WEB_APP_ONLY, 'a hook the installed dsh packages no longer carry (or one that moved into them): update styles.ts for this dsh, or this list')
-  // the bundle's own attributes are the `data-nm-*` family and the root scope; a dsh hook landing here means its setter went missing from dsh
   for (const a of own) assert.ok(/^data-(nm-|nanomuse$|chat-flow-kind$)/.test(a), `${a} is set by the bundle itself but is not one of its own names`)
 })

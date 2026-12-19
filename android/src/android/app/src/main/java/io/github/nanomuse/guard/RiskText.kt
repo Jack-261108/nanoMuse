@@ -35,7 +35,6 @@ object RiskText {
         if (request.kind == GuardKind.DEVICE) return context.getString(R.string.nm_risk_title_device, request.pageUrl ?: target ?: "")
         if (request.kind == GuardKind.SCHEDULED) return context.getString(R.string.nm_risk_title_scheduled, agentName, request.pageUrl ?: "")
         if (a.warnings.isNotEmpty()) return context.getString(R.string.nm_risk_title_warning, agentName)
-        if (request.kind == GuardKind.IME) return context.getString(R.string.nm_risk_title_ime, agentName)
         return when (a.riskClass) {
             RiskClass.DESTRUCTIVE -> if (target != null) context.getString(R.string.nm_risk_title_destructive, agentName, target)
             else context.getString(R.string.nm_risk_title_destructive_generic, agentName)
@@ -50,9 +49,6 @@ object RiskText {
         val a = request.assessment
         if (a.warnings.isNotEmpty()) {
             return context.getString(R.string.nm_risk_desc_warning, a.warnings.joinToString(", ") { warningLabel(context, it) })
-        }
-        if (request.kind == GuardKind.IME) {
-            return context.getString(R.string.nm_risk_desc_ime, agentName)
         }
         if (request.kind == GuardKind.BROWSER) {
             val host = a.target ?: request.pageUrl ?: ""

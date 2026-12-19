@@ -70,7 +70,7 @@ test('the staged adapter uses live server defaults without changing editable set
   assert.equal((await adapter.resolveModel('nanomuse', 'test-chat')).context.contextWindow, 65536)
   assert.equal(raw.nanomuse.models[0].contextWindow, undefined)
   models = []
-  assert.equal((await adapter.resolveModel('nanomuse', 'test-chat')).context.contextWindow, 262144)
+  assert.equal((await adapter.resolveModel('nanomuse', 'test-chat')).context.contextWindow, 1000000)
 })
 
 test('invalid and absent wire capacities leave the existing adapter fallback alone', async () => {

@@ -19,7 +19,7 @@ one of those parts has a counterpart in [DeepSeek Harness](https://github.com/de
 [Cordis](https://github.com/cordiverse/cordis), with a web app, a desktop app, an MCP
 client, skills, goals, plan mode, compaction, delegation, approval policies, computer use
 and a model layer that takes any OpenAI-compatible endpoint from configuration. It is at
-0.2.0-rc, a developer preview whose plugin API will break, and it has the community a
+0.2.2-rc.5, a developer preview whose plugin API will break, and it has the community a
 project of ours will not have for years.
 
 So the next desktop is **dsh plus nanoMuse plugins**: what makes nanoMuse nanoMuse (the
@@ -47,19 +47,19 @@ linked into a profile created from dsh's own web template:
   allowance and the models). The stock brand plugin is disabled by the patch; the stills
   are served by the host half.
 - **Voice.** dsh's web sessions compose from an *agent preset*, and a preset's persona
-  wins over the global one, so the bundle declares a preset `nanomuse` (the same plugin
-  list as dsh's *Standard* with nanoMuse's persona) and makes it the default. The
+  wins over the global one, so the bundle declares a default `nanomuse` preset based on dsh's
+  *Standard*. It adds nanoMuse's persona and tools and leaves plugin management off. The
   person can still pick *Standard*, *PTC* or *Minimal*.
 - **Hands, the first of our capabilities as a plugin.** The preset mounts dsh's MCP
   client on `nanomuse mcp` ([cli.md](cli.md#audit-and-config)): the runtime's
   `computer_screen` and `computer_act` served over stdio, with their own descriptions
   and schemas, arriving in dsh as `mcp__nanomuse__computer_screen` and
   `…computer_act`. Screenshots travel as MCP images, so a vision model sees the screen.
-  What the Sentinel does in the runtime the bridge does at the model's level: a step the
-  runtime would ask the person about (Enter or a submit, a heavy shortcut, a click on a
-  word from the sensitive list) is refused with the reason until the call carries
-  `confirmed: true`, which the model may set only after the person agreed in the
-  conversation; dsh's own approval policy can add a real gate in front of the tool.
+  When the runtime requires confirmation for Enter, a shortcut or a sensitive click,
+  the desktop shows an approval card. If the person approves and the tool is still
+  available, the desktop retries the step once. The retry keeps the original screenshot
+  context, respects timeouts and stops if the turn is cancelled. The desktop supplies
+  the confirmation. The model cannot approve its own action.
   The connectors the runtime's `config.toml` turns on ride along on the same server
   (`read_emails` / `send_email`, `calendar`, `contacts`), so a mailbox or a calendar set
   up for the runtime is a connector of the desktop too (Settings → Connectors lists
@@ -278,10 +278,9 @@ The Electron shell boots the same bundle with its bridge on Linux (screenshot ch
 - A bundle patch replaces a row's whole `config`, so rows we touch restate every key they
   need; `insert:` adds rows. Bundle layers are read at boot (restart after editing them);
   the profile's own patch hot-reloads.
-- The preset's plugin list is a copy of dsh's *Standard* for the pinned version, because
-  presets are declared whole. When dsh moves, diff against
-  `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`. Our own capabilities go into
-  that list as plugins; that is the point.
+- Presets declare their full plugin list. On upgrades, compare `nanomuse` with
+  `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`. Keep the nanoMuse plugins
+  and persona, with plugin management and the marketplace disabled.
 - The hero headline (*Into the Unknown*) is a locale string in dsh's `conversation`
   namespace; a second dictionary for the same namespace and locale throws, so it cannot
   be replaced from a plugin today. Ask upstream for a slot, or live with it.
@@ -290,7 +289,8 @@ The Electron shell boots the same bundle with its bridge on Linux (screenshot ch
 - The model picker lists provider models by id (`qwen3.8-flash`), as it does for
   DeepSeek's own; the display name is in the provider row for when dsh uses it.
 - `dsh plugin add` needs pnpm on `PATH` and links the checkout, so `pnpm build` and a
-  restart is the whole loop. Node 22.19+.
+  restart is the whole loop. Building the plugin requires Node 22.19 or later. The
+  pinned dsh CLI requires Node 24.9 or later.
 - The `settings.onboarding` coordinator mounts one step at a time and only while the
   main view is a blank session; it hands the step a fresh `complete` closure on every
   render, so a step must decide once, on mount, or a re-render throws the person back to

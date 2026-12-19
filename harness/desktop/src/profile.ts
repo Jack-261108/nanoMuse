@@ -4,9 +4,8 @@ import { relink } from "./profile-link";
 
 export const PROFILE = "nanomuse";
 export const BUNDLE = "dsh-nanomuse";
-// The initial composition includes Schedule for goals and reminders. Later launches use
-// the saved selection, including optional bundles the person enabled or disabled.
-const DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-experimental-schedule-bundle", BUNDLE];
+// 日程已内置于网页应用。旧配置中停用的插件包由 Harness 在启动时迁移。
+const DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", BUNDLE];
 
 /**
  * The profile the Host boots: `~/.nanomuse/desktop/profiles/nanomuse`. Three small files the

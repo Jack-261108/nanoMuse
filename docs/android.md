@@ -16,7 +16,7 @@ payment fields protected. You can leave a reason when you decline a chat approva
 saved on this phone for matching requests.
 
 Screen tasks started in your chat use its safety level when Hands reaches a
-button such as Send. Background screen selects where Hands operates. The task
+button such as Send. Hands operates the phone's main screen. The task
 reports what completed and which step needs separate permission, if any.
 
 The model sees every skill enabled for the current conversation, including its name, up to 1024 Unicode characters of its description and its actual `SKILL.md` path. Full instructions stay on disk until needed. Importing or updating a skill preserves its complete source, including license, allowed tools and nested metadata. Quoted and multiline descriptions are parsed as text; nested fields cannot replace top-level names or descriptions. File viewing shows the actual source, and editing a skill keeps its existing directory ID. Names without ASCII letters also receive a stable directory ID.
@@ -223,7 +223,7 @@ turn counts its own wait.
 | | |
 | --- | --- |
 | **The agent, on the phone** | A sandboxed Alpine Linux, a real shell, files, a browser, MCP servers, skills in the Agent Skills format, memory, scheduled tasks; approvals before deleting, sending or paying. The model is the account's or your own; with your own key the chat itself goes from the phone to that provider and never through the project's relay, and from 1.0.7 the finished turn is added to your account's record afterwards (the model's id and the turn, never the key) so your other devices have it ([cloud.md](cloud.md#the-record)). |
-| **Hands** (`hands/`) | With *Hands* on and the accessibility service enabled, the agent looks at the phone's screen and taps, types and swipes in its apps: the last rung after APIs, fetches and the browser. In the default foreground mode, a stage over the app shows where it is about to tap and a capsule with the step and **Stop**; a glow breathes along the screen's edges (blue working, amber waiting; 2.4 s in, 2.4 s out, like every working light on every client since round 9: nothing runs round the rim or slides down the screen, and the capsule's ring and bars breathe at the same pace; everything holds still under the system's reduce-motion setting); when a tap would send, post or delete, the capsule itself asks (**Allow** / **Deny**, the same request the chat card and the notification show), so you are not pulled back into nanoMuse (money is confirmed with the screen lock in the chat card; the capsule offers *Open* for that one); the capsule only ever answers its own request, never a shell or browser card of another conversation, and **Stop** while a card is waiting denies it and ends the run at once. Passwords and codes are always yours to type. `HandsLoopWatch` checks screenshot progress and short navigation cycles before input. Repeated proposals are blocked and persistent loops end as *infeasible*, as described in [Screen progress checks](#hands-progress). Every step's screenshot is written next to the run's trace under the session's `attachments/hands/<run>/`; the ten newest runs keep all of theirs, an older run keeps its trace and the last screen (the one the chat shows), and past 200 runs the oldest is removed (`HandsTraces`). [gui.md](gui.md) is the design record; the app's own hands are in `io.github.nanomuse.hands`. |
+| **Hands** (`hands/`) | With *Hands* on and the accessibility service enabled, the agent looks at the phone's screen and taps, types and swipes in its apps: the last rung after APIs, fetches and the browser. A stage over the app shows where it is about to tap and a capsule with the step and **Stop**; a glow breathes along the screen's edges (blue working, amber waiting; 2.4 s in, 2.4 s out, like every working light on every client since round 9: nothing runs round the rim or slides down the screen, and the capsule's ring and bars breathe at the same pace; everything holds still under the system's reduce-motion setting); when a tap would send, post or delete, the capsule itself asks (**Allow** / **Deny**, the same request the chat card and the notification show), so you are not pulled back into nanoMuse (money is confirmed with the screen lock in the chat card; the capsule offers *Open* for that one); the capsule only ever answers its own request, never a shell or browser card of another conversation, and **Stop** while a card is waiting denies it and ends the run at once. You enter payment credentials yourself. `HandsLoopWatch` checks screenshot progress and short navigation cycles before input. Repeated proposals are blocked and persistent loops end as *infeasible*, as described in [Screen progress checks](#hands-progress). Every step's screenshot is written next to the run's trace under the session's `attachments/hands/<run>/`; the ten newest runs keep all of theirs, an older run keeps its trace and the last screen (the one the chat shows), and past 200 runs the oldest is removed (`HandsTraces`). [gui.md](gui.md) is the design record; the app's own hands are in `io.github.nanomuse.hands`. |
 | **Reach** (`reach/`) | Your computers, from the phone: "say it on the phone, it gets done there" (a shell command, a file, the computer's screen, or a whole task for the nanoMuse running there). The way in is the hub (next row): install nanoMuse Desktop on the computer and sign in with the same account, and it is under *Account → Devices* within seconds, on any network, the only way since 0.1.24 (the local-network host script is gone). *Settings → Computers* lists the account's computers and says which account the phone uses, since a missing computer has nearly always signed in with another one. Approvals are decided on the phone before anything is sent. [every-device.md](every-device.md). |
 | **The hub** (`hub/`) | Every signed-in device of the account meets on the relay's hub: the phone sees your computers, asks them to do things, gets their approvals as cards, and can be asked by them. A foreground service keeps it reachable in the background (Android 13+ asks for the notification permission for that). [hub.md](hub.md). |
 | **Coding agents** (`ui/coding/`) | The Cursor, Codex and Claude Code sessions on your computers, seen and steered from the phone. [coding-agents.md](coding-agents.md). |
@@ -290,36 +290,21 @@ Stopping cancels the model wait and prevents queued gestures and the second tap 
 tap from starting. A gesture already handed to Android can still finish. Model timeouts
 remain retryable errors and are not reported as a user stop.
 
-### Background screen and helper
+### Screen operation {#background-screen-and-helper}
 
-Background screen control requires Android 12 or later and a compatible privileged helper.
-Main-screen control remains available on Android 11. Start the helper from the Hands settings
-using Shizuku, paired wireless debugging, root, or the manual ADB command. The page reports it
-ready only after the app receives a live helper connection. The helper checks the device's
-display, task and input capabilities; an unsupported device or a failed connection ends a
-background task with an explanation. To use the main screen, turn background mode off yourself.
+Hands operates only the phone's main screen. It needs Android 11 or later, the accessibility
+service, permission to display floating controls and a vision model. Keep the phone awake and unlocked.
 
-A task without a chosen app starts with the installed app list. The agent must open an app
-before it can tap or type on that screen. Text fields and button labels are read from the
-selected display only. After pasting, the operator checks the field's text; if it cannot
-confirm the change, it reports that instead of repeating the paste. Clipboard restoration
-leaves anything you copied during the operation intact.
+**Input enhancement** is optional. With ADB Keyboard installed and Shizuku authorized,
+Hands tries ADB Keyboard first. It waits briefly for the focused field and the keyboard's
+input connection. After typing, it checks the field and restores your previous keyboard
+unless you selected a different one. A change of field stops the input or Enter action.
+In Unattended mode, system permission screens and nanoMuse's approval controls remain yours.
 
-For a payment or another step that needs you, the operator moves the task to the main screen
-and waits. After you continue, it moves the task back and looks at the new screen before
-choosing another action. Continuing does not repeat the old click or claim a payment succeeded.
-If either move fails, screen operation stops.
-
-The helper restores the audio settings it changed when the task ends. Reopening a retained
-task applies muting again. If the app exits unexpectedly, the helper closes its active screen
-tasks before restoring audio and the clipboard. An app opened indirectly by another app may
-play audio before it is detected and muted.
-
-An unexpected helper exit triggers a limited number of reconnect attempts. **Stop helper**
-disables automatic restarting and accessibility repair until you start it again. **Forget
-pairing** first revokes the recovery permissions. If a permission cannot be revoked, the page
-asks you to retry cleanup, keeps the key only for that cleanup, and leaves automatic recovery
-off. It deletes the key after cleanup succeeds.
+If the keyboard is unavailable, Hands tries accessibility input. If the field stays empty
+or unchanged after a broadcast, Hands can replace its contents once. If the result is
+unclear, Hands reports it as unverified and does not automatically type the text again.
+The step log names the input method used. Enter is a separate action.
 
 ## Announcements
 
@@ -689,53 +674,6 @@ Gradle directory:
 These are optional heap ceilings, not minimum requirements. Choose limits that fit
 the memory available to WSL and leave room for the other processes.
 
-### Background screen device regression
-
-Use an unlocked arm64 phone running Android 12 or later, connected through ADB, with no
-Hands task running. After completing the native build above, run these commands from
-`android/src/android` to build and install both APKs:
-
-```bash
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain --no-daemon
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-```
-
-Open nanoMuse and enable its accessibility service in Android settings before running the
-test. Stop the Android CLI interaction service first, because its UiAutomation connection
-can prevent the test runner from acquiring one. Run only the named class:
-
-```bash
-adb shell am force-stop com.android.cli.interact.instrumentation
-adb shell am instrument -w \
-  -e class io.github.nanomuse.hands.BackgroundScreenDeviceTest \
-  io.github.nanomuse.app.test/androidx.test.runner.AndroidJUnitRunner
-```
-
-The test uses a local screen in the test APK. It checks the helper connection, background
-display and input, clipboard readback, simulated payment handoff, retained task reuse,
-audio restoration and helper shutdown. It does not call a model or make a real payment.
-The output reports each checkpoint; a clipboard `SKIP` means that part was not verified.
-The test cleans up its screen tasks and stops the helper. Start the helper again in Hands
-settings when you want to resume background screen control.
-
-On a device that cannot apply app muting, optionally run this separate compatibility test with
-the same setup. It checks that background launch and restart succeed with the unmuted fallback
-status, create the virtual task, preserve the main task and original audio mode, and release
-the display and helper:
-
-```bash
-adb shell am force-stop com.android.cli.interact.instrumentation
-adb shell am instrument -w \
-  -e class io.github.nanomuse.hands.BackgroundScreenAudioCompatibilityDeviceTest \
-  io.github.nanomuse.app.test/androidx.test.runner.AndroidJUnitRunner
-```
-
-If muting works, this test restores the original audio mode and reports a skipped test.
-A pass verifies fallback launch on a device that blocks app muting; it does not establish
-that the full background screen regression passed. This test also uses only the local
-fixture, makes no model call or payment, and leaves the helper stopped.
-
 ## Releases
 
 `.github/workflows/android.yml` builds the debug APK on every change under `android/`
@@ -846,29 +784,15 @@ Token exchange and refresh request JSON responses. An OAuth error is treated as 
 
 For `incorrect_client_credentials` or `invalid_client`, check the OAuth app client ID and, if the provider requires one, its client secret. For `redirect_uri_mismatch`, compare the provider registration with the callback address shown in the app. For `bad_verification_code` or `invalid_grant`, start sign-in again. A client secret is not required for every connector. GitHub documents its [JSON response negotiation](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps) and [token error codes](https://docs.github.com/en/apps/oauth-apps/maintaining-oauth-apps/troubleshooting-oauth-app-access-token-request-errors).
 
-## Background screen {#hands-background-screen}
+## Screen operation {#hands-background-screen}
 
-In **Settings → Hands**, turn on **Let the agent use the screen** and select **Background screen**. This optional mode runs one compatible app on a separate Android display while you use another app on the phone. It requires Android 14 or later, support for apps on secondary displays, the accessibility service, permission to display the floating controls and a vision model. Keep the phone awake and unlocked. Before opening the app, nanoMuse checks that Android gave the display its own input focus, kept ordinary keyboard input on the main screen and disabled the background keyboard. If the phone cannot provide these settings, the run ends.
+*(The `#hands-background-screen` anchor is kept for compatibility with existing links.)*
 
-A connected helper and a visible background app do not prove that Android permits input. Background taps, swipes and Back events are bound to the selected display and app UID, and each event must be accepted by Android. Rejected input ends the attempt and offers manual takeover instead of reporting a successful click or repeating it. The app log records `REJECTED`, `PERMISSION`, `UNSUPPORTED` or `TARGET_CHANGED` without screen content. Some phones have a separate debugging input permission, such as **USB debugging (Security settings)**; check the device settings if that option exists, or use foreground screen operation. An accepted event still does not prove that the page changed.
-
-To connect the built-in helper without installing Shizuku, follow the six-step wireless setup in **Settings → Hands → Background screen setup**: turn on Developer options, USB debugging, the accessibility service (optional for pairing, required for screen tasks) and Wireless debugging over Wi-Fi. When you reach the pairing step and open **Pair device with pairing code** in Android Settings, nanoMuse watches for the pairing dialog in the background for ten minutes. With the accessibility service on, nanoMuse reads the six-digit code and port directly from the system pairing dialog and finishes pairing and connecting automatically without leaving Settings, without logging the code. If accessibility is off or blocked on the settings screen, a high-priority notification with an inline reply lets you type the six digits over the dialog; manual entry in the setup page remains available as a collapsed fallback. After pairing, nanoMuse connects automatically by trying the cached port, the `service.adb.tls.port` property, local mDNS results and a loopback port scan before asking for a manual connection port. The code is temporary and the private key stays in Android Keystore.
-
-After an app restart, a new task in the named app reconnects using your saved pairing across the same local port sources. If Android cannot find the port, reopen Wireless debugging and enter its connection port in **Background screen setup**. Pair again if you removed nanoMuse from Android's paired devices. To revoke access, forget nanoMuse in Android's Wireless debugging settings and clear the pairing in Hands. A stopped task needs a new request. See [Android's wireless debugging guide](https://developer.android.com/tools/adb#wireless).
+In **Settings → Hands**, turn on **Let the agent use the screen**. Hands operates the main screen with the accessibility service, permission to display the floating controls and a vision model. Keep the phone awake and unlocked. A capsule at the top shows the current step and **Stop**. The edges glow amber during approval. When you continue, the capsule keeps the current step number. In Unattended mode, a fresh run in the same chat cannot automatically repeat a step you declined.
 
 If several screen commands fail before an app opens, ask nanoMuse to run `nanomuse-hands status` and expand its tool result in the chat. A JSON response means the shell reached the screen operator and can report which permissions are ready. On startup, an existing Alpine sandbox can restore missing files for its bundled shell from the APK while preserving installed packages and workspace files.
 
-Choose the target by its exact package name or unique installed label with `nanomuse-hands run --app "<app>" --task "<task>"`. Use `nanomuse-hands apps` to list the choices. nanoMuse declines to open a target already visible on another display, including the main screen. Apps that require a shared task or decline to open on the separate display cannot run in this mode. The installed app shares its account and data with normal use, so changes you approve can appear on your phone.
-
-The operator stays in the named app. Home and switching to another app are unavailable. Background mode does not show the foreground mode's top capsule or tap animation. Under **Settings → Hands → Background window**, you can choose how the run appears over other apps: **Compact pill** (default, starting collapsed as a slim draggable pill with **Expand** and **Stop**), **Live preview** (starting expanded with the secure, read-only view of the separate screen), or **Chat only** (no floating window while working; progress and **Stop** stay in chat, and the overlay pops up only when approval or manual handover is needed). Drag the pill or its preview picture to move it; release to snap it to the nearest corner. When expanded, the window keeps **Stop**, **Pause** and **Take over on phone** within reach, while taps in its picture do not control the app. Notifications, audio and links that open other apps still follow the target app's and Android's settings. If the task reaches a protected screen or a password, the assistant stops taking steps. When Android can identify the original app task, **Take over on phone** remains available for one minute. Tapping it brings the same open page to your phone and ends the run. Stop or let the offer expire to keep your current app in front.
-
-When an app replaces its startup window, the assistant takes a fresh screenshot. For dialogs with a system shadow, the assistant checks where the window image fits on its private display. If several positions match or there is too little detail, it asks you to take over.
-
-The floating screen refreshes about once a second. While a new screenshot is still loading, it keeps the previous safe frame instead of replacing it with a waiting message. The virtual screen takes its aspect ratio and density from the phone within a bounded image size. A password, code, protected window, locked phone or revoked permission still clears the current frame instead of leaving an old picture visible. **Pause** lets an action already underway finish. **Resume** takes a new observation before deciding what to do. Approval and handover prompts temporarily replace the picture, while **Stop** remains available throughout.
-
-The originating chat also shows the live background run as a tool pill, even when **Show the agent's steps** is off. It reports only the phase, step number, action kind and app name. Model reasoning, screen words, target labels and typed values are not published there. Stopping from that chat stops only the screen run owned by the same conversation, so it cannot end a later run from another chat. After the run, the normal **View screen replay** entry remains and the temporary progress line is not saved.
-
-Use **View screen replay** in the original chat to open that run, or choose one in **Settings → Hands → Screen history** to play its steps, move between them or see where a tap or swipe occurred. History uses the screenshots already retained with that conversation. Older runs may have only their last picture. The viewer shows the recorded actions for those steps.
+Use **View screen replay** in the original chat to open that run, or choose one in **Settings → Hands → Screen history** to play its steps, move between them or see where a tap or swipe occurred. History uses the screenshots already retained with that conversation. Replays from older versions still label steps recorded on the background screen. Older runs may have only their last picture. The viewer shows the recorded actions for those steps.
 
 ## Screen progress checks {#hands-progress}
 

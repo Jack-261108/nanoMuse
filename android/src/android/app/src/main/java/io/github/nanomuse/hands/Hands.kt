@@ -2,8 +2,6 @@ package io.github.nanomuse.hands
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.graphics.Bitmap
-import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import com.openminis.app.MinisApp
@@ -12,10 +10,7 @@ import com.openminis.app.data.model.ModelEntry
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.hasImageInput
 import com.openminis.app.data.repository.ProviderRepository
-import com.openminis.app.offload.ShizukuManager
-import io.github.nanomuse.hands.pairing.HandsWireless
 import io.github.nanomuse.cloud.NanoMuseCloud
-import io.github.nanomuse.shell.SharedShell
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,34 +34,9 @@ internal fun interface HandsStopTarget {
 object Hands {
     private const val PREFS = "nanomuse"
     private const val KEY_ENABLED = "hands.enabled"
-    private const val KEY_BACKGROUND = "hands.background_screen"
-    private const val KEY_BACKGROUND_OVERLAY = "hands.background_overlay.v2"
-    private const val KEY_OVERLAY_SCALE = "hands.overlay_scale"
     private const val KEY_MODEL = "hands.model_entry"
-    private const val KEY_VIRTUAL_SCREEN = "hands.virtual_screen"
-    private const val KEY_PIP_INPUT = "hands.pip_input"
-    const val MIN_OVERLAY_SCALE = 0.7f
-    const val MAX_OVERLAY_SCALE = 1.3f
-    const val DEFAULT_OVERLAY_SCALE = 1.0f
     const val DEEP_LINK = "minis://settings/hands"
     const val MIN_SDK = Build.VERSION_CODES.R
-    const val BACKGROUND_MIN_SDK = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-    const val BACKGROUND_MIN_SHIZUKU = 13
-
-    /** How background screen runs appear over other apps when Background Screen is enabled. */
-    enum class BackgroundOverlayMode(val id: String) {
-        /** Default: no floating window while working; pops up only for approval or manual handover. */
-        CHAT_ONLY("chat_only"),
-        /** Starts collapsed as a compact floating pill with Expand and Stop. */
-        COMPACT("compact"),
-        /** Starts expanded with the live read-only screen preview window. */
-        PREVIEW("preview");
-
-        companion object {
-            fun fromId(raw: String?): BackgroundOverlayMode =
-                values().firstOrNull { it.id == raw } ?: CHAT_ONLY
-        }
-    }
 
     private fun prefs(context: Context): SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -74,78 +44,6 @@ object Hands {
     fun setEnabled(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, on).apply()
         if (!on) stopCurrent("Operating the screen was switched off.")
-    }
-
-    fun backgroundScreen(context: Context): Boolean = prefs(context).getBoolean(KEY_BACKGROUND, false)
-
-    @Synchronized
-    fun setBackgroundScreen(context: Context, on: Boolean) {
-        if (!active.value) prefs(context).edit().putBoolean(KEY_BACKGROUND, on).apply()
-    }
-
-    fun virtualScreenEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_VIRTUAL_SCREEN, true)
-    fun setVirtualScreenEnabled(context: Context, on: Boolean) { prefs(context).edit().putBoolean(KEY_VIRTUAL_SCREEN, on).apply() }
-
-    fun virtualScreenEnabledFlow(context: Context): Flow<Boolean> = callbackFlow {
-        val p = prefs(context.applicationContext)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == KEY_VIRTUAL_SCREEN) trySend(p.getBoolean(KEY_VIRTUAL_SCREEN, true))
-        }
-        p.registerOnSharedPreferenceChangeListener(listener)
-        trySend(p.getBoolean(KEY_VIRTUAL_SCREEN, true))
-        awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    /**
-     * Let the person tap, swipe and go back on the expanded preview window itself, without moving
-     * the app to the main screen. Off by default; when enabled, the first touch on the expanded
-     * preview asks to take over, waits for the current action to finish, and pauses the agent
-     * until control is handed back or the preview collapses.
-     */
-    fun pipInputEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_PIP_INPUT, false)
-    fun setPipInputEnabled(context: Context, on: Boolean) { prefs(context).edit().putBoolean(KEY_PIP_INPUT, on).apply() }
-
-    fun pipInputEnabledFlow(context: Context): Flow<Boolean> = callbackFlow {
-        val p = prefs(context.applicationContext)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == KEY_PIP_INPUT) trySend(p.getBoolean(KEY_PIP_INPUT, false))
-        }
-        p.registerOnSharedPreferenceChangeListener(listener)
-        trySend(p.getBoolean(KEY_PIP_INPUT, false))
-        awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    fun backgroundOverlayMode(context: Context): BackgroundOverlayMode =
-        // A plain mock Context has no preferences; tests construct the operator without one.
-        runCatching {
-            BackgroundOverlayMode.fromId(prefs(context).getString(KEY_BACKGROUND_OVERLAY, null))
-        }.getOrDefault(BackgroundOverlayMode.CHAT_ONLY)
-
-    @Synchronized
-    fun setBackgroundOverlayMode(context: Context, mode: BackgroundOverlayMode) {
-        if (!active.value) prefs(context).edit().putString(KEY_BACKGROUND_OVERLAY, mode.id).apply()
-    }
-
-    private val _overlayScale = MutableStateFlow(DEFAULT_OVERLAY_SCALE)
-    val overlayScaleFlow: StateFlow<Float> = _overlayScale.asStateFlow()
-
-    fun clampOverlayScale(raw: Float): Float =
-        if (raw.isNaN()) DEFAULT_OVERLAY_SCALE else raw.coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE)
-
-    fun overlayScale(context: Context): Float {
-        // A plain mock Context has no preferences; tests construct the capsule without one.
-        val value = runCatching {
-            clampOverlayScale(prefs(context).getFloat(KEY_OVERLAY_SCALE, DEFAULT_OVERLAY_SCALE))
-        }.getOrDefault(DEFAULT_OVERLAY_SCALE)
-        _overlayScale.value = value
-        return value
-    }
-
-    fun setOverlayScale(context: Context, scale: Float): Float {
-        val clamped = clampOverlayScale(scale)
-        prefs(context).edit().putFloat(KEY_OVERLAY_SCALE, clamped).apply()
-        _overlayScale.value = clamped
-        return clamped
     }
 
     /** The switch as a flow: the current value, then every change, wherever it is made. */
@@ -174,27 +72,15 @@ object Hands {
         val overlayOk: Boolean,
         val model: ScreenModel?,
         val keyboardEnhanced: Boolean = false,
-        val virtualScreenReady: Boolean = false,
-        val backgroundScreen: Boolean,
-        val backgroundAndroidOk: Boolean,
-        val secondaryDisplays: Boolean,
-        val shizukuReady: Boolean,
-        val backgroundBridgeReady: Boolean = shizukuReady,
-        val wirelessPaired: Boolean = false,
     ) {
-        private val requirementsMet get() = androidOk && serviceOn && overlayOk && model != null &&
-            (!backgroundScreen || (backgroundAndroidOk && secondaryDisplays))
-        val ready: Boolean get() = requirementsMet && (!backgroundScreen || backgroundBridgeReady)
-        val canStart: Boolean get() = ready || (requirementsMet && backgroundScreen && wirelessPaired)
+        val ready: Boolean get() = androidOk && serviceOn && overlayOk && model != null
+        val canStart: Boolean get() = ready
 
         fun missing(): List<String> = buildList {
-            if (backgroundScreen && !backgroundAndroidOk) add("background screen requires Android 14 or newer")
-            else if (!androidOk) add("Android 11 or newer is required")
+            if (!androidOk) add("Android 11 or newer is required")
             if (!serviceOn) add("the accessibility service is off")
             if (!overlayOk) add("nanoMuse may not draw over other apps")
             if (model == null) add("no model that can see pictures is configured")
-            if (backgroundScreen && !secondaryDisplays) add("this device does not support activities on secondary displays")
-            if (backgroundScreen && !backgroundBridgeReady) add("authorize the background screen connection in Screen Operation settings")
         }
     }
 
@@ -204,13 +90,6 @@ object Hands {
         overlayOk = Settings.canDrawOverlays(context),
         model = screenModel(context),
         keyboardEnhanced = AdbKeyboardHelper.isAvailable(context),
-        virtualScreenReady = SharedShell.isReady(),
-        backgroundScreen = backgroundScreen(context),
-        backgroundAndroidOk = Build.VERSION.SDK_INT >= BACKGROUND_MIN_SDK,
-        secondaryDisplays = context.packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS),
-        shizukuReady = ShizukuManager.snapshot.value.let { it.state == ShizukuManager.State.READY && it.version >= BACKGROUND_MIN_SHIZUKU },
-        backgroundBridgeReady = HandsDisplayHost.isReady(),
-        wirelessPaired = HandsWireless.hasIdentity(context),
     )
 
     /** Usable right now: switched on and every prerequisite in place. */
@@ -323,11 +202,6 @@ object Hands {
     val active: StateFlow<Boolean> = _active.asStateFlow()
     internal fun setActive(on: Boolean) { _active.value = on }
 
-    /** 实时虚拟屏画面 (宽 <= 360)，供悬浮胶囊小窗及应用内画中画观察。 */
-    private val _liveFrames = MutableStateFlow<Bitmap?>(null)
-    val liveFrames: StateFlow<Bitmap?> = _liveFrames.asStateFlow()
-    internal fun setLiveFrames(frame: Bitmap?) { _liveFrames.value = frame }
-
     /**
      * Takes the hands for a run: true when they were free, false when another run holds them.
      * One atomic step, so two `nanomuse-hands run` arriving together cannot both start; the
@@ -384,26 +258,20 @@ object Hands {
             append("(1) a skill, a CLI or an MCP server; (2) the page fetched with the user's login or `browser_use`; (3) the phone's own screen, last. ")
             append("A task is rarely all screen. Find the number with a command and the button with the screen. The app checks permission before acting.\n")
             if (on && r.canStart) {
-                val appArgument = if (r.backgroundScreen) "--app \"<app name or package>\"" else "[--app \"<app name>\"]"
-                append("Use `hands_run` when it is available. Give it one clear task and the app name or package for a background screen run. ")
-                append("The equivalent CLI is `nanomuse-hands run --task \"<one clear task>\" $appArgument` ")
-                append("(screen model: ${r.model?.label}). It looks at screenshots, never the accessibility tree, and taps, types and swipes. ")
-                if (r.backgroundScreen) {
-                    append("A secure floating screen opens automatically with Stop, pause and phone handover; the originating chat shows safe live progress. ")
-                    append("Background screen is selected. Use an exact package name or a unique installed app label from `nanomuse-hands apps`. Stay in that app and never go Home. If the user needs to act in the app, they can take over the open task using the floating screen. Relay the needs_user result and wait. Never switch to the main screen or ask for a password, code or card number. ")
-                } else {
-                    append("A capsule with Stop shows the user what it does. ")
-                    append("It never types passwords, codes or card numbers: for a login or a code it hands the phone to the user and waits. ")
-                }
-                append("Hands uses the Safety level under Settings → Permissions. Background screen controls where Hands operates. ")
+                append("Use `hands_run` when it is available. Give it one clear task and, when it helps, the app name or package. ")
+                append("The equivalent CLI is `nanomuse-hands run --task \"<one clear task>\" [--app \"<app name>\"]` ")
+                append("(screen model: ${r.model?.label}). It looks at screenshots and taps, types and swipes. ")
+                append("For on-screen text entry, use Hands so it can try ADB Keyboard when available and check the focused field. Do not switch to android-a11y-cli or shell input to repeat an unverified write. ")
+                append("A capsule with Stop shows the user what it does. ")
+                append("It never types passwords, codes or card numbers: for a login or a code it hands the phone to the user and waits. ")
+                append("Hands uses the Safety level under Settings → Permissions. ")
                 append("It returns JSON: `outcome` is done (with `answer`), stopped (the user tapped Stop — do not restart it), needs_user (`question` — relay it and wait), infeasible or failed (with `message`); `last_screen` is a picture you can show with `![screen](<last_screen>)`. ")
                 append("CLI exit 4 means the run stopped, could not finish, or needs the user. Read the JSON for the reason. Report verified changes and any outstanding or unverified steps. Count a send only when the app confirms it. Do not retry a stopped or unverified send. ")
                 append("Keep the complete JSON result: do not pipe nanomuse-hands run through head or tail. Save it to a file or parse named fields with jq, preserving ok, outcome, steps, last_screen and the answer, message or question. ")
                 append("Tell the user in one line that you are about to use the screen and which app, then run it; give one task per run, and never a payment as the task. `nanomuse-hands apps` lists the installed apps; `nanomuse-hands status` says what is set up.")
             } else if (on) {
                 val missing = r.missing().joinToString(", ")
-                val selectedScreen = if (r.backgroundScreen) "The background screen" else "The screen"
-                append("$selectedScreen is switched on but not usable yet ($missing). If a task needs it, say so in one line and give the link [Hands]($DEEP_LINK) — it opens the setting; do not try android-a11y-cli instead.")
+                append("The screen is switched on but not usable yet ($missing). If a task needs it, say so in one line and give the link [Hands]($DEEP_LINK) — it opens the setting; do not try android-a11y-cli instead.")
             } else {
                 append("Operating the phone's screen is switched off (the default). If a task can only be done on the screen, say so in one line and give the link [Hands]($DEEP_LINK) so the user can switch it on; do not try android-a11y-cli instead, and do not pretend.")
             }

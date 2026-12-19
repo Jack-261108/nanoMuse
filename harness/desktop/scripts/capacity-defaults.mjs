@@ -17,7 +17,7 @@ export function capacityDefaultsSource(source) {
 export function patchCapacityDefaults(stage) {
   const root = join(stage, "node_modules", "@deepseek-ai", "dsh-llm-pi-ai");
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  if (manifest.version !== "0.2.0-rc.2") {
+  if (manifest.version !== "0.2.2-rc.5") {
     throw new Error(`Review Cloud capacity compatibility for dsh-llm-pi-ai ${manifest.version}.`);
   }
   const path = join(root, "lib", "index.js");

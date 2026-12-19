@@ -111,9 +111,9 @@ class RiskGateTest {
     @Test fun `a request with no timeout waits until it is answered and offers no grant`() = runTest(dispatcher) {
         val req = RiskRequest(
             sessionId = "s1",
-            kind = GuardKind.IME,
-            assessment = RiskAssessment(RiskClass.SAFE, "switch the keyboard"),
-            preview = "Keyboard",
+            kind = GuardKind.DEVICE,
+            assessment = RiskAssessment(RiskClass.SAFE, "another device asked"),
+            preview = "Device",
             timeoutMs = 0,
         )
         assertFalse(req.canSession)

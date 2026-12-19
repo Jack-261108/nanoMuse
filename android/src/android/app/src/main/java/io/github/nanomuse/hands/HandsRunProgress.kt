@@ -8,15 +8,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The local, display-safe status of one screen run.
- *
- * It deliberately carries no model reasoning, typed value, screen text or target label. The
- * floating preview and the originating chat may show this state without exposing private input.
+ * 当前屏幕任务的本地进度，供发起任务的对话显示步骤摘要和截图。
  */
 internal object HandsRunProgress {
     enum class Phase(val terminal: Boolean = false) {
         STARTING,
-        CONNECTING,
         OPENING_APP,
         LOOKING,
         ACTING,
@@ -55,7 +51,6 @@ internal object HandsRunProgress {
         val owner: Long,
         val sessionId: String?,
         val runId: String,
-        val background: Boolean,
         val appLabel: String?,
         val phase: Phase,
         val step: Int,
@@ -77,7 +72,6 @@ internal object HandsRunProgress {
     fun begin(
         sessionId: String?,
         runId: String,
-        background: Boolean,
         appLabel: String?,
         summary: String? = null,
     ): Token {
@@ -86,7 +80,6 @@ internal object HandsRunProgress {
             owner = token.owner,
             sessionId = sessionId,
             runId = runId,
-            background = background,
             appLabel = appLabel,
             phase = Phase.STARTING,
             step = 0,
@@ -140,7 +133,6 @@ internal object HandsRunProgress {
         val summary = state.summary?.trim()?.takeIf { it.isNotEmpty() }
         val detail = when (state.phase) {
             Phase.STARTING, Phase.CLEANING -> summary ?: context.getString(R.string.nm_hands_status_working)
-            Phase.CONNECTING -> context.getString(R.string.nm_hands_wireless_step_connect)
             Phase.OPENING_APP -> state.appLabel?.let {
                 context.getString(R.string.nm_hands_fx_open, it)
             } ?: summary ?: context.getString(R.string.nm_hands_status_working)
@@ -153,11 +145,10 @@ internal object HandsRunProgress {
             Phase.WAITING_USER, Phase.NEEDS_USER -> context.getString(R.string.nm_hands_your_turn)
             Phase.WAITING_APPROVAL -> context.getString(R.string.nm_hands_approval_title)
             Phase.STOPPING, Phase.STOPPED -> context.getString(R.string.nm_hands_stop)
-            Phase.DONE -> context.getString(R.string.nm_hands_wireless_done)
-            Phase.BLOCKED, Phase.FAILED -> context.getString(R.string.nm_hands_background_protected)
+            Phase.DONE -> context.getString(R.string.nm_tool_done)
+            Phase.BLOCKED, Phase.FAILED -> context.getString(R.string.nm_hands_replay_unfinished)
         }
         return if (state.step > 0 && state.phase !in setOf(
-                Phase.CONNECTING,
                 Phase.OPENING_APP,
                 Phase.CLEANING,
                 Phase.DONE,

@@ -99,11 +99,21 @@ test("a selector in the stylesheet is not a setter: a hook only styles.ts mentio
   }
 });
 
+test("reading or observing a theme attribute does not count as setting it", () => {
+  const f = fixture(DSH_ALL, `${OURS}; document.body.hasAttribute('data-ds-dark-theme'); observer.observe(body, { attributeFilter: ['data-ds-dark-theme'] })`);
+  try {
+    writeFileSync(f.styles, `${STYLES}\nbody[data-ds-dark-theme] { color: white; }`);
+    assert.deepEqual(checkHooks(f).missing, ["data-ds-dark-theme"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
 test("the real stylesheet's hooks are the kind the check reads", async () => {
   const { readFileSync } = await import("node:fs");
   const real = hooksOf(readFileSync(new URL("../../dsh-nanomuse/src/client/styles.ts", import.meta.url), "utf8"));
   // the rules the header of styles.ts names as leaning on the harness's DOM
   for (const hook of ["data-composer-card", "data-chat-flow-kind", "data-conversation-scroll", "data-window-drag"]) assert.ok(real.attributes.includes(hook), hook);
   assert.ok(real.testIds.includes("task-manager-page"));
-  for (const stem of ["_pageHeading", "_toBottom", "_bubble"]) assert.ok(real.stems.includes(stem), stem);
+  for (const stem of ["_pageHeading", "_detailTabsBar", "_toBottom", "_bubble"]) assert.ok(real.stems.includes(stem), stem);
 });

@@ -18,7 +18,7 @@ The Android public-source reader runs its bundled rules with Mozilla Rhino 1.7.1
 
 ### Mika (Apache-2.0)
 
-The Android background screen uses pairing protocol, cryptography, local service discovery, picture-in-picture positioning and parts of the run-state presentation adapted from [Mika](https://github.com/wangzan101/Mika/tree/a40f6a9873862c9a3840c345f6f64dd417ea8745), Copyright 2026 wangzan101. nanoMuse connects only to loopback, stores its signing key in Android Keystore and starts its own display helper. Its floating screen remains a secure read-only overlay, while model input continues to come from the independently captured display. The APK includes [the original notice and licence](android/src/android/app/src/main/assets/nanomuse/licenses/Mika.txt).
+Parts of the Android screen task progress display were adapted from [Mika](https://github.com/wangzan101/Mika/tree/a40f6a9873862c9a3840c345f6f64dd417ea8745), Copyright 2026 wangzan101. Mika also inspired step replay. The APK includes [the notice and licence](android/src/android/app/src/main/assets/nanomuse/licenses/Mika.txt).
 
 ### OpenMinis (GPL-3.0)
 
@@ -88,7 +88,7 @@ Our own code, GPL-3.0-or-later like the rest. Third-party code inside it keeps i
 
 ### DeepSeek Harness (MIT)
 
-The desktop app is a plugin for [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`@deepseek-ai/dsh` and the `@deepseek-ai/dsh-*` packages, 0.2.0-rc.2, MIT), carried inside nanoMuse Desktop unmodified with every package's licence file; it is not vendored in this repository (`harness/dsh-nanomuse/package.json`, `harness/desktop/scripts/prepare-dsh.mjs`). "DeepSeek Harness" and "DSH" are DeepSeek's names; *harness* in `harness/` is the word ([harness/README.md](harness/README.md#licence-and-names)). The shell is [Electron](https://github.com/electron/electron) (MIT), installed by npm at build time.
+The desktop app is a plugin for [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`@deepseek-ai/dsh` and the `@deepseek-ai/dsh-*` packages, 0.2.2-rc.5, MIT), carried inside nanoMuse Desktop unmodified with every package's licence file; it is not vendored in this repository (`harness/dsh-nanomuse/package.json`, `harness/desktop/scripts/prepare-dsh.mjs`). "DeepSeek Harness" and "DSH" are DeepSeek's names; *harness* in `harness/` is the word ([harness/README.md](harness/README.md#licence-and-names)). The shell is [Electron](https://github.com/electron/electron) (MIT), installed by npm at build time.
 
 ### DSH Desktop Windows console adapter (MIT)
 

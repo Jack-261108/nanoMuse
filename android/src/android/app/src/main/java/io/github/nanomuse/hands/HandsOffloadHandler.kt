@@ -2,6 +2,7 @@ package io.github.nanomuse.hands
 
 import android.content.Context
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.offload.ShizukuManager
 import com.openminis.app.sandbox.NativeOffloadHandler
 import com.openminis.app.sandbox.NativeOffloadRequest
 import com.openminis.app.sandbox.NativeOffloadResult
@@ -51,21 +52,17 @@ class HandsOffloadHandler(private val context: Context) : NativeOffloadHandler {
     }
 
     private fun status(): JSONObject {
+        ShizukuManager.refresh()
         val r = Hands.readiness(context)
         return JSONObject()
             .put("enabled", Hands.enabled(context))
             .put("ready", r.ready)
-            .put("screen_mode", if (r.backgroundScreen) "background" else "foreground")
-            .put("requires_app", r.backgroundScreen)
-            .put("android_14_or_newer", r.backgroundAndroidOk)
-            .put("secondary_displays", r.secondaryDisplays)
-            .put("shizuku_ready", r.shizukuReady)
-            .put("background_bridge_ready", r.backgroundBridgeReady)
             .put("can_start", r.canStart)
             .put("missing", JSONArray(r.missing()))
             .put("android_11_or_newer", r.androidOk)
             .put("accessibility_service", r.serviceOn)
             .put("draw_over_apps", r.overlayOk)
+            .put("adb_keyboard_available", r.keyboardEnhanced)
             .put("screen_model", r.model?.let { JSONObject().put("model", it.modelId).put("provider", it.instance.label) } ?: JSONObject.NULL)
             .put("running", Hands.active.value)
             .put("settings", Hands.DEEP_LINK)
@@ -130,9 +127,6 @@ class HandsOffloadHandler(private val context: Context) : NativeOffloadHandler {
     private fun runClaimed(operator: HandsOperator, opts: HandsOperator.Options): NativeOffloadResult {
         val r = Hands.readiness(context)
         if (!r.canStart) return refused("not_ready", r.missing().joinToString("; ") + ".")
-        if (r.backgroundScreen && opts.appHint == null) {
-            return NativeOffloadResult(2, "An app name or package is required for a background screen task.\n")
-        }
         AppLogger.info(TAG, "run: ${opts.task.take(80)} app=${opts.appHint} maxSteps=${opts.maxSteps}")
         val result = operator.run(opts)
         val body = JSONObject()
@@ -151,9 +145,7 @@ class HandsOffloadHandler(private val context: Context) : NativeOffloadHandler {
             is HandsOperator.Outcome.Stopped -> body.put("message", o.message)
                 .put("tell_user", "The user stopped it. Say so in one line and do not start it again.")
             is HandsOperator.Outcome.NeedsUser -> body.put("question", o.question)
-                .put("tell_user", if (r.backgroundScreen) {
-                    "The background run ended. Explain what needs their attention. Never ask for credentials or restart without their direction."
-                } else "Ask the user this question in their language and wait; then run again with the answer in the task.")
+                .put("tell_user", "Ask the user this question in their language and wait; then run again with the answer in the task.")
             is HandsOperator.Outcome.Failed -> body.put("message", o.message)
                 .put("tell_user", "Tell the user what went wrong in their language; the settings are at ${Hands.DEEP_LINK}.")
         }
@@ -184,8 +176,6 @@ Usage:
   nanomuse-hands run --task "<one clear task, with every detail the hands need>" [--app "<app name>"] [--max-steps N]
   nanomuse-hands stop
 
-With Background screen selected, --app requires an exact package name or a unique installed app label from
-nanomuse-hands apps. Stay in one app, do not go Home, and end the run for user handover.
 The screen model uses screenshots and leaves passwords and codes to the user. The app checks
 the safety level before protected actions. Choose it in Settings → Permissions → Safety level.
 Turn Hands on in Settings → Hands (动手操作屏幕).

@@ -1,7 +1,7 @@
 Mika
 Copyright 2026 wangzan101
 
-Wireless-debugging pairing code adapted by nanoMuse contributors.
+Parts of the screen task progress display adapted by nanoMuse contributors.
 
 
                                  Apache License

@@ -5,7 +5,10 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import NanomuseCloud, { LLM_ROW, TOKEN_REF } from '../lib/cloud.js'
+import { Context } from '@deepseek-ai/cordis'
+import { TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import NanomuseCloud, { LLM_ROW, TOKEN_REF, confirmTicket } from '../lib/cloud.js'
 
 process.env.NANOMUSE_PY = join(tmpdir(), 'nanomuse-runtime-that-does-not-exist')
 
@@ -133,7 +136,7 @@ test('safety levels persist and unattended approvals stop before any interactive
     await assert.rejects(svc.permit({ id: 'other-device' }, 'task', ''), /needs approval/)
     svc.state.trusted = { 'known-phone': { name: 'Known phone', at: 1 } }
     await svc.permit({ id: 'known-phone' }, 'task', '')
-    const gui = await svc.confirmStep({}, {}, 'Submit', () => assert.fail('must not sign or replay a refused input'))
+    const gui = await svc.confirmStep({}, {}, 'Submit')
     assert.equal(gui.isError, true)
     assert.match(gui.content[0].text, /Unattended mode/)
     assert.equal(prompts, 1)
@@ -141,6 +144,100 @@ test('safety levels persist and unattended approvals stop before any interactive
     assert.equal(await svc.approvalForLevel(request, ask), 'allowed-once')
     assert.equal((await svc.readState()).safetyLevel, 'cautious')
   } finally { await done() }
+})
+
+test('a confirmed screen step keeps its execution, passes through wrappers once per attempt and projects its picture', async t => {
+  const { svc, done } = await make()
+  const ctx = new Context()
+  t.after(done)
+  t.after(() => ctx.fiber.dispose())
+  const before = process.env.NANOMUSE_MCP_CONFIRM
+  process.env.NANOMUSE_MCP_CONFIRM = 'fixture-key'
+  t.after(() => {
+    if (before === undefined) delete process.env.NANOMUSE_MCP_CONFIRM
+    else process.env.NANOMUSE_MCP_CONFIRM = before
+  })
+  const args = { action: 'click', label: 'Submit' }
+  const name = 'mcp__nanomuse__computer_act'
+  const agent = { session: { id: 'session-1' } }
+  const toolSet = {}
+  const calls = [], wrappers = [], approvals = []
+  const text = [{ type: 'text', text: 'clicked' }]
+  const picture = { type: 'image', attachment: 'fixture-picture' }
+  const tool = {
+    name, output: { schema: { type: 'object' }, render: () => text },
+    async execute(input, exec) {
+      calls.push({ input, exec })
+      if (!input.confirmed) throw new Error('Not done: Submit. Ask the person first.')
+      return { content: text }
+    },
+    projectContent(exec) { return exec === calls[1]?.exec ? [...text, picture] : undefined },
+  }
+  ctx.provide('tools', {
+    executable: (n, a, set) => n === name && a === agent && set === toolSet ? tool : undefined,
+    checkGuards: () => undefined,
+  })
+  ctx.provide('approval', { request: async request => { approvals.push(request); return 'allowed-once' } })
+  svc.installToolHooks(ctx)
+  ctx.on('tools/execute', async function (exec, next) {
+    const result = await next()
+    wrappers.push({ scope: this, result })
+    return result
+  })
+  const pipeline = new ToolExecutionPipeline(ctx)
+  const { exec } = await pipeline.prepare({ agent, name, toolSet, arguments: args, callId: 'step-1', signal: new AbortController().signal })
+  const result = await pipeline.complete(exec, await pipeline.dispatch(exec))
+  assert.equal(result.isError, false, result.error?.message)
+  assert.equal(approvals.length, 1)
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every(call => call.exec === exec))
+  assert.deepEqual(calls[1].input, { ...args, confirmed: confirmTicket('fixture-key', args) })
+  assert.deepEqual(exec.arguments, args)
+  assert.equal(wrappers.length, 2)
+  assert.equal(wrappers[1].scope, wrappers[0].scope)
+  assert.deepEqual(wrappers[1].result.content, text)
+  assert.deepEqual(result.content, [...text, picture])
+})
+
+test('screen approval respects tool admission, cancellation and execution errors', async t => {
+  const { svc, done } = await make()
+  t.after(done)
+  for (const mode of ['inactive', 'cancel-before', 'cancel-during', 'timeout', 'failed', 'declined']) {
+    const controller = new AbortController()
+    let calls = 0
+    const deadline = new AbortController()
+    const tool = { async execute(_input, running) {
+      calls++
+      if (mode === 'cancel-during') controller.abort()
+      if (mode === 'timeout') deadline.abort(new Error('timed out'))
+      running.signal.throwIfAborted()
+      throw new Error('screen unavailable')
+    } }
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    ctx.provide('tools', { get: () => tool, executable: () => mode === 'inactive' ? undefined : tool })
+    ctx.provide('approval', { async request() {
+      if (mode === 'cancel-before') controller.abort()
+      return mode === 'declined' ? 'rejected' : 'allowed-once'
+    } })
+    ctx.on('tools/execute', async (exec, next) => {
+      const previous = exec.signal
+      exec.signal = deadline.signal
+      try {
+        const result = await next()
+        if (deadline.signal.aborted) return { isError: true, error: { message: 'tool timeout' }, content: [] }
+        return result
+      } finally { exec.signal = previous }
+    })
+    const exec = { name: 'mcp__nanomuse__computer_act', agent: { session: { id: 'chat' } }, arguments: { action: 'click' }, signal: controller.signal }
+    const result = await svc.confirmStep(ctx, exec, 'Submit', {})
+    assert.equal(exec.signal, controller.signal)
+    assert.equal(result.isError, true, mode)
+    assert.equal(calls, ['cancel-during', 'timeout', 'failed'].includes(mode) ? 1 : 0, mode)
+    if (mode === 'timeout') assert.equal(result.error.message, 'tool timeout')
+    if (mode.startsWith('cancel')) assert.deepEqual(result.error.info, { name: 'AbortError', code: mode === 'cancel-during' ? TOOL_ABORTED : TOOL_ABORTED_BEFORE_DISPATCH })
+    if (mode === 'failed') assert.equal(result.error.message, 'screen unavailable')
+  }
 })
 
 test('an existing unattended choice stays limited until the local user opts in again', async () => {

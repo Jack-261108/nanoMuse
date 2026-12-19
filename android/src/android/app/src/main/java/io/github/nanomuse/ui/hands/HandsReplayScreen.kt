@@ -174,7 +174,7 @@ private fun RunPlayer(run: HandsReplay.Run, ticket: HandsReplayAccess.Ticket, ba
                 else -> null
             }
             val mode = when (replay.mode) {
-                "background" -> R.string.nm_hands_background_screen
+                "background" -> R.string.nm_hands_replay_background
                 "foreground" -> R.string.nm_hands_replay_foreground
                 else -> null
             }

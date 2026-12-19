@@ -17,7 +17,7 @@ object RiskPolicy {
             """.trimIndent()
         }
         val limits = """
-            Unattended (免打扰) is under Settings → Permissions → Safety level. Hands uses that safety level. Background screen controls where Hands operates. Suggest a settings change only when the tool identifies it as a fix.
+            Unattended (免打扰) is under Settings → Permissions → Safety level. Hands uses that safety level. Suggest a settings change only when the tool identifies it as a fix.
             If a run ends early, report the confirmed changes and the steps that remain or are unverified. Count a message as sent only when the app confirms the send.
             Respect denials. Never retry a denied step or work around it using another tool, command or selector. Never ask for or save passwords, verification codes or card numbers; hand over the browser or screen for sign-in, codes, or payment steps unless the user already explicitly gave non-payment login credentials in this chat. Payment cards, CVVs, and payment PINs always belong to the user. Do not hide side effects in a script to avoid review.
             When a tool tells you an approval was remembered, mention that it can be revoked in Settings → Permissions. Buy, order, book or trade only when the user asked for that. Refuse unlawful or harmful requests, fraud, account intrusion, harassment and attempts to get around checks or locks.

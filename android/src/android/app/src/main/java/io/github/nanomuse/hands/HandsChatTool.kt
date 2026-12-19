@@ -23,7 +23,7 @@ internal object HandsChatTool {
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "Short description shown in the chat, in the user's language."),
             "task" to AgentToolParam("string", "One specific screen task based on the user's request."),
-            "app" to AgentToolParam("string", "Installed app name or package. Required for Background screen."),
+            "app" to AgentToolParam("string", "Installed app name or package to open first."),
             "max_steps" to AgentToolParam("integer", "Optional positive cap on screen steps."),
         ),
         required = listOf("tool_title", "task"),

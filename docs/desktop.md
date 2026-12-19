@@ -415,7 +415,7 @@ Conversation sync pauses before sign-in or sign-out changes the account credenti
 
 If sign-in or sign-out stops partway through, sync stays paused after a restart. Sign in again successfully to resume it.
 
-When this desktop receives an explicit conversation-clear notification from sync, it remembers the cleared session IDs across restarts and account changes. Task Records, chat search, history, duplicate and resume operations cannot reopen those sessions. Automatic subagent conversations are included; a separately saved duplicate and an ordinary archived chat remain available. Clearing an active main chat starts a fresh main chat.
+When this desktop receives an explicit conversation-clear notification from sync, it remembers the cleared session IDs across restarts and account changes. Task Records, chat search, history, duplicate and resume operations cannot reopen those sessions. Trying to duplicate a cleared chat reports that it cannot be found, even when the saved file would normally need migration. Automatic subagent conversations are included; a separately saved duplicate and an ordinary archived chat remain available. Clearing an active main chat starts a fresh main chat.
 
 This is an access rule for conversations in the app. The underlying dsh JSONL logs remain on this computer and may still be read through separately authorized file access or included in a full data backup. It does not add desktop history deletion. Older versions discarded some cleared-session mappings after archiving, so this protection covers newly received clear notifications and older notifications still pending acknowledgement; it cannot reliably identify every conversation cleared before the update.
 In the chat column, **More → Archived chats** opens the archive in that column. Search the archived chats or choose **Restore** to bring a chat back and open it. **Back to chats** returns to the normal list. Archiving keeps a chat on this computer; it does not delete its history.
@@ -485,9 +485,9 @@ the `desktop.json` it packs. It stops instead of producing an invalid zip if the
 exceeds 65,000 files or 3 GiB.
 
 Settings → Plugins saves the selected bundles in `profiles/nanomuse/package.json`.
-Startup preserves that list and its order, including plugins you enabled and those you
-turned off. Defaults are written only when no bundle selection has been saved: Schedule
-starts enabled, while agent teams and automatic authorization review remain optional.
+The desktop app writes defaults only when there is no saved selection. The web app now
+includes scheduling. Harness removes retired bundles on upgrade and keeps the order
+of the remaining plugins. You can still choose whether to enable automatic authorization review.
 If an earlier version already reset your choices, enable the plugins you want again;
 the lost selection cannot be recovered automatically. Your existing `cordis.yml` and
 `cordis.patch.yml` are kept.

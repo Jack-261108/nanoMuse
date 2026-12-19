@@ -3,7 +3,6 @@ package io.github.nanomuse.hands
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import com.openminis.app.logging.AppLogger
@@ -11,11 +10,8 @@ import com.openminis.app.offload.ShizukuManager
 import java.util.Base64
 
 /**
- * Open-AutoGLM style text input using ADBKeyBoard and Shizuku privileged execution.
- *
- * Temporarily switches the active IME to ADBKeyBoard (com.android.adbkeyboard/.AdbIME),
- * dispatches the text via broadcast (Base64 UTF-8), and unconditionally restores the user's
- * original IME in a finally block so their personal keyboard is never hijacked.
+ * 通过 Shizuku 临时切换到 ADB Keyboard。确认输入连接后发送定向广播，
+ * 等待调用方核对写入结果，最后在用户没有另选键盘时恢复原输入法。
  */
 object AdbKeyboardHelper {
     private const val TAG = "AdbKeyboardHelper"
@@ -50,22 +46,14 @@ object AdbKeyboardHelper {
     }
 
     /**
-     * Whether a background virtual display can hold its own input focus. From Android 14 the
-     * display is created with FLAG_OWN_FOCUS, which is what lets the keyboard bind to it.
-     * A function so unit tests, which run without a real SDK level, can choose the answer.
-     */
-    var virtualScreenImeSupported: () -> Boolean = {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-    }
-
-    /**
      * Checks if ADBKeyBoard is installed on the device.
      */
     fun isInstalled(context: Context): Boolean {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        if (imm?.inputMethodList?.any { it.packageName == ADB_KEYBOARD_PACKAGE } == true) {
-            return true
-        }
+        val listed = runCatching {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.inputMethodList?.any { it.packageName == ADB_KEYBOARD_PACKAGE }
+        }.getOrNull()
+        if (listed == true) return true
         return runCatching {
             context.packageManager.getPackageInfo(ADB_KEYBOARD_PACKAGE, 0)
         }.isSuccess
@@ -122,66 +110,105 @@ object AdbKeyboardHelper {
         }.onFailure { AppLogger.warning(TAG, "Failed to open input method settings: ${it.message}") }
     }
 
-    /**
-     * Types text using the Open-AutoGLM ADBKeyBoard broadcast protocol.
-     * Always restores the original IME in a finally block. [settleMs] is the wait for the IME
-     * to bind after the switch; a background display needs longer than the main screen.
-     */
-    fun typeText(text: String, clearBefore: Boolean = true, settleMs: Long = 60L): Boolean {
-        if (!isPrivilegedReady()) return false
+    internal enum class Result { NOT_SENT, CONFIRMED, UNCHANGED, MASKED, UNVERIFIED }
 
-        // 1. Detect current IME
-        val getRes = processRunner(arrayOf("settings", "get", "secure", "default_input_method"))
-        val originalIme = getRes.stdout.trim()
-        val hasOriginal = originalIme.isNotBlank() && originalIme != "null"
+    private fun currentIme(): String? {
+        val result = processRunner(arrayOf("settings", "--user", "current", "get", "secure", "default_input_method"))
+        return result.stdout.trim().takeIf { result.exitCode == 0 && it.indexOf('/') in 1 until it.lastIndex }
+    }
 
-        var switched = false
+    private fun isAdbIme(id: String?) = id == ADB_KEYBOARD_IME || id == "$ADB_KEYBOARD_PACKAGE/$ADB_KEYBOARD_PACKAGE.AdbIME"
+
+    // 仅向本机输入法服务查询连接状态和编辑器所属应用，过滤掉提示文字等无关内容。
+    private const val BINDING_QUERY = "dumpsys -t 1 activity service $ADB_KEYBOARD_IME | " +
+        "grep -oE '^[[:space:]]*(mInputStarted|mStartedInputConnection|mInputConnection|packageName)=[^[:space:]]+'"
+
+    private fun awaitBinding(expectedPackage: String, stillFocused: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + 1_500_000_000L
+        repeat(10) { attempt ->
+            if (attempt > 0) sleepRunner(100L)
+            if (!stillFocused() || System.nanoTime() >= deadline) return false
+            val state = processRunner(arrayOf("sh", "-c", BINDING_QUERY))
+            if (state.exitCode != 0) return@repeat
+            val fields = state.stdout.lineSequence().map { it.trim().substringBefore(' ') }.toList()
+            if (fields.singleOrNull { it.startsWith("packageName=") } != "packageName=$expectedPackage") return@repeat
+            // 与 InputMethodService.getCurrentInputConnection() 一致，系统也可能沿用绑定时的连接。
+            val connected = fields.any {
+                (it.startsWith("mStartedInputConnection=") || it.startsWith("mInputConnection=")) &&
+                    it.substringAfter('=').let { value -> value.isNotEmpty() && value != "null" }
+            }
+            if ("mInputStarted=true" !in fields || !connected) return@repeat
+            if (isAdbIme(currentIme())) return true
+        }
+        return false
+    }
+
+    private fun restoreIme(original: String) {
+        val interrupted = Thread.interrupted()
         try {
-            // 2. Ensure ADBKeyBoard is enabled in the IME list
-            processRunner(arrayOf("ime", "enable", ADB_KEYBOARD_IME))
-
-            // 3. Switch to ADBKeyBoard
-            if (originalIme.isNotBlank() && !originalIme.contains("adbkeyboard", ignoreCase = true)) {
-                val setRes = processRunner(arrayOf("ime", "set", ADB_KEYBOARD_IME))
-                switched = setRes.exitCode == 0
-                if (!switched) {
-                    AppLogger.warning(TAG, "ime set $ADB_KEYBOARD_IME failed: ${setRes.combined}")
-                    return false
-                }
-                sleepRunner(settleMs)
-            } else {
-                switched = true
+            // 用户主动切换了键盘时保留其选择。查询失败时仍尝试恢复。
+            val selected = runCatching { currentIme() }.getOrNull()
+            if (selected != null && !isAdbIme(selected)) return
+            if (processRunner(arrayOf("ime", "set", original)).exitCode != 0) {
+                AppLogger.warning(TAG, "Failed to restore previous IME")
             }
-
-            // 4. Clear existing text if requested
-            if (clearBefore) {
-                processRunner(arrayOf("am", "broadcast", "-a", ACTION_CLEAR_TEXT))
-                sleepRunner(30L)
-            }
-
-            // 5. Send Base64-encoded UTF-8 text via broadcast
-            val b64 = Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
-            val inputRes = processRunner(
-                arrayOf("am", "broadcast", "-a", ACTION_INPUT_B64, "--es", EXTRA_B64_MSG, b64)
-            )
-            if (inputRes.exitCode != 0) {
-                AppLogger.warning(TAG, "broadcast $ACTION_INPUT_B64 failed: ${inputRes.combined}")
-                return false
-            }
-
-            sleepRunner(50L)
-            return true
-        } catch (t: Throwable) {
-            AppLogger.warning(TAG, "typeText encountered exception: ${t.message}")
-            return false
+        } catch (e: Exception) {
+            AppLogger.warning(TAG, "IME restore failed (${e.javaClass.simpleName})")
+            if (e is InterruptedException) Thread.currentThread().interrupt()
         } finally {
-            // 6. ALWAYS restore original IME
-            if (switched && hasOriginal && !originalIme.contains("adbkeyboard", ignoreCase = true)) {
-                val restoreRes = processRunner(arrayOf("ime", "set", originalIme))
-                if (restoreRes.exitCode != 0) {
-                    AppLogger.warning(TAG, "Failed to restore IME $originalIme: ${restoreRes.combined}")
-                }
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+
+    /** 广播退出码只表示命令执行情况。恢复输入法前，由调用方核对原输入框。 */
+    internal fun typeText(
+        text: String,
+        expectedPackage: String?,
+        stillFocused: () -> Boolean,
+        readBack: () -> Result,
+    ): Result {
+        fun skip(reason: String): Result {
+            AppLogger.info(TAG, "ADB Keyboard skipped ($reason)")
+            return Result.NOT_SENT
+        }
+        if (!isPrivilegedReady()) return skip("Shizuku unavailable")
+        if (expectedPackage.isNullOrBlank()) return skip("unknown editor app")
+        var restore: String? = null
+        var dispatched = false
+        try {
+            val original = currentIme() ?: return skip("unknown original IME")
+            if (!isAdbIme(original)) {
+                if (!stillFocused()) return skip("focus lost")
+                if (processRunner(arrayOf("ime", "enable", ADB_KEYBOARD_IME)).exitCode != 0) return skip("enable failed")
+                if (!stillFocused()) return skip("focus lost")
+                restore = original
+                if (processRunner(arrayOf("ime", "set", ADB_KEYBOARD_IME)).exitCode != 0) return skip("switch failed")
             }
+            if (!awaitBinding(expectedPackage, stillFocused)) return skip("input connection unavailable")
+            if (!stillFocused()) return skip("focus lost")
+            val clear = processRunner(arrayOf("am", "broadcast", "-a", ACTION_CLEAR_TEXT, "--user", "current", "-p", ADB_KEYBOARD_PACKAGE))
+            if (clear.exitCode != 0) return skip("clear failed")
+            val b64 = Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+            if (!isAdbIme(currentIme())) {
+                AppLogger.info(TAG, "ADB Keyboard stopped (keyboard changed)")
+                return Result.UNVERIFIED
+            }
+            if (!stillFocused()) return skip("focus lost")
+            dispatched = true
+            val input = processRunner(arrayOf(
+                "am", "broadcast", "-a", ACTION_INPUT_B64, "--es", EXTRA_B64_MSG, b64,
+                "--user", "current", "-p", ADB_KEYBOARD_PACKAGE,
+            ))
+            if (input.exitCode != 0) AppLogger.warning(TAG, "ADB Keyboard broadcast exit=${input.exitCode}")
+            val result = readBack()
+            return if (input.exitCode != 0 && result != Result.CONFIRMED) Result.UNVERIFIED else result
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.warning(TAG, "ADB Keyboard failed (${e.javaClass.simpleName})")
+            return if (dispatched) Result.UNVERIFIED else Result.NOT_SENT
+        } finally {
+            restore?.let(::restoreIme)
         }
     }
 }

@@ -1,48 +1,31 @@
 package io.github.nanomuse.hands
 
-import android.accessibilityservice.AccessibilityService
-import android.app.KeyguardManager
-import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
-import android.hardware.display.DisplayManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Settings
+import android.text.InputType
 import android.view.Display
-import android.view.KeyEvent
-import io.github.nanomuse.hands.pairing.HandsWireless
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import com.openminis.app.R
 import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.data.model.AgentContentPart
 import com.openminis.app.data.model.LLMMessage
 import com.openminis.app.data.model.ThinkingLevel
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.offload.ShizukuManager
 import com.openminis.app.provider.ProviderFactory
 import com.openminis.app.sandbox.PRootKernel
 import com.openminis.app.service.SessionActivityTracker
 import io.github.nanomuse.cloud.ClientEvents
 import io.github.nanomuse.cloud.Provenance
-import io.github.nanomuse.display.AgentDisplay
-import io.github.nanomuse.display.FrameFreshness
-import io.github.nanomuse.guard.AppAccess
 import io.github.nanomuse.guard.SessionAccess
-import io.github.nanomuse.shell.MainScreenSpill
-import io.github.nanomuse.shell.SharedShell
-import io.github.nanomuse.shell.ShellService
-import io.github.nanomuse.shell.SystemPickers
 import io.github.nanomuse.guard.GateOutcome
 import io.github.nanomuse.guard.GuardKind
 import io.github.nanomuse.guard.LocalApprovalScope
@@ -51,17 +34,12 @@ import io.github.nanomuse.guard.RiskClass
 import io.github.nanomuse.guard.RiskDecision
 import io.github.nanomuse.guard.RiskGate
 import io.github.nanomuse.guard.RiskRequest
-import io.github.nanomuse.guard.SafetyLevel
 import io.github.nanomuse.guard.SafetyLevels
 import io.github.nanomuse.guard.TapWords
+import io.github.nanomuse.hands.AdbKeyboardHelper.Result as InputResult
 import io.github.nanomuse.status.KeepAwake
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.CoroutineContext
@@ -72,7 +50,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -130,36 +107,14 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     private val stop = AtomicBoolean(false)
     private val stopReason = AtomicReference<String?>(null)
     private val stopSignal = CountDownLatch(1)
-    private val phoneRequested = AtomicBoolean(false)
-    private val phoneDecision = CountDownLatch(1)
     private val userSignal = AtomicReference<CountDownLatch?>(null)
-    // A plain mock Context has no preferences; tests construct the operator without one.
-    private val background = runCatching { Hands.backgroundScreen(context) }.getOrDefault(false)
     private val runModelJob = Job()
-    private lateinit var display: BackgroundHandsDisplay
-    private val inspection = HandsInspection()
     private val inFlightDecision = AtomicReference<HandsDecisionHandle?>(null)
     private var approvalContext: CoroutineContext = EmptyCoroutineContext
-    private var owner: HandsReplayAccess.Ticket? = null
     @Volatile private var progressToken: HandsRunProgress.Token? = null
     private val progressStep = AtomicInteger(0)
     @Volatile private var progressEnd = HandsRunProgress.Phase.FAILED
-
-    private fun canInspect(requireBridge: Boolean = true): Boolean {
-        val ticket = owner ?: return false
-        return !stop.get() && HandsReplayAccess.current(context, ticket) &&
-            eventSession?.let(SessionAccess::isLocked) != true &&
-            !context.getSystemService(KeyguardManager::class.java).isDeviceLocked &&
-            context.getSystemService(PowerManager::class.java).isInteractive &&
-            Hands.enabled(context) && Hands.backgroundScreen(context) && Settings.canDrawOverlays(context) &&
-            MinisAccessibilityService.getInstance() != null &&
-            (!requireBridge || (if (::display.isInitialized) display.driverReady() else HandsDisplayHost.isReady()))
-    }
-    private val capsule = HandsCapsule(
-        context,
-        showStage = !background,
-        overlayMode = Hands.backgroundOverlayMode(context),
-    )
+    private val capsule = HandsCapsule(context)
     private var memoryTicket: HandsRunMemory.Ticket? = null
     private var memoryTask = ""
     private var memoryTitle: String? = null
@@ -168,11 +123,6 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     @Volatile private var workerThread: Thread? = null
     @Volatile private var currentJob: Job? = null
 
-    /**
-     * 最近一次把 App 启动或挪回虚拟屏的时刻（System.nanoTime，与帧时间戳同源）。
-     * 设着时只认这之后的帧：启动前已入队、启动后才读出来的旧帧不能交给模型。
-     */
-    @Volatile private var frameGuardSince: Long? = null
     private var memoryAppLabel: String? = null
     @Volatile private var lastStepSummary: String? = null
     @Volatile private var lastScreenFilePath: String? = null
@@ -181,32 +131,16 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     @Volatile private var gateSession: String? = null
     /** The chat the run came from, for the record's events (null for a run without one). */
     @Volatile private var eventSession: String? = null
-    /** This task's answer to the keyboard-consent question; null until it is asked. */
-    private var imeConsent: Boolean? = null
-    /** Consecutive IME typing failures; two stop trying it for the rest of the task. */
-    private var imeFailures = 0
-    /** Total time spent paused waiting for preview control hand-back; excluded from [MAX_RUN_MS]. */
-    @Volatile private var pausedHandoverMs = 0L
-
-    private val notSpills: Set<String> by lazy {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val launchers = runCatching {
-            context.packageManager.queryIntentActivities(home, 0).mapNotNull { it.activityInfo?.packageName }
-        }.getOrDefault(emptyList())
-        (launchers + context.packageName + SystemPickers.resolve(context)).toSet()
-    }
-
     private val isLocalTurn: Boolean get() = approvalContext[LocalApprovalScope]?.enabled == true
-    private var lastTypedUserCredential = false
+    private var credentialField: AccessibilityNodeInfo? = null
 
     /**
      * The approval card waiting on this run, if the one on top is ours: a tap or an Enter the
-     * hands asked about, or the keyboard consent, not a shell or browser request of some other
-     * conversation.
+     * hands asked about, not a shell or browser request of some other conversation.
      */
     private fun ownPendingRequest(): RiskRequest? =
         RiskGate.pending.value?.takeIf {
-            (it.kind == GuardKind.SCREEN || it.kind == GuardKind.IME) && it.sessionId == gateSession
+            it.kind == GuardKind.SCREEN && it.sessionId == gateSession
         }
 
     private fun sleepOrStop(ms: Long): Boolean {
@@ -236,7 +170,6 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         }
         capsule.stopping()
         progress(HandsRunProgress.Phase.STOPPING)
-        phoneDecision.countDown()
         capsule.hide()
         runModelJob.cancel()
         inFlightDecision.get()?.cancel()
@@ -284,294 +217,52 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         }
     }
 
-    /** Both main-screen and virtual-screen double taps share the same cancellation boundary. */
     internal fun doubleTap(tap: () -> Boolean, between: () -> Unit = {}): Boolean {
         if (stop.get() || !tap()) return false
         between()
         return sleepOrStop(90) && !stop.get() && tap()
     }
 
-    /** Runs a virtual-screen double tap inside one [HandsControl.automatic] scope while keeping Stop responsive. */
-    internal fun virtualDoubleTap(
-        target: HandsDisplayTarget,
-        x: Int,
-        y: Int,
-        between: () -> Unit = {},
-    ): Boolean = runAutomatic(target) {
-        doubleTap({ target.tap(x, y) }, between)
-    } ?: false
-
-    /** Waits while the person owns the preview; a Stop ends the wait at once. */
-    private fun awaitScreenControl(target: HandsDisplayTarget): Boolean =
-        awaitScreenControlVersion(target) != null
-
-    /**
-     * Waits while the person owns the preview and returns [HandsControl.version] from the same
-     * lock acquisition that confirmed Automatic; returns 0L when [target] has no control, or null
-     * when stopped or closed. Time spent paused in handover is accumulated in [pausedHandoverMs].
-     */
-    internal fun awaitScreenControlVersion(
-        target: HandsDisplayTarget,
-        nowNanos: () -> Long = System::nanoTime,
-    ): Long? {
-        val control = target.control ?: return 0L
-        val stateBefore = control.current
-        val versionBefore = control.version
-        val waitStart = nowNanos()
-        val version = control.awaitAutomaticVersion { stop.get() }
-        if (version != null && (stateBefore != HandsControl.State.Automatic || version != versionBefore)) {
-            val waitedMs = ((nowNanos() - waitStart) / 1_000_000L).coerceAtLeast(0L)
-            pausedHandoverMs += waitedMs
-        }
-        return version
-    }
-
     internal fun isRunTimeLimitExceeded(
         nowMs: Long,
         startedMs: Long,
-        pausedMs: Long = pausedHandoverMs,
         limitMs: Long = MAX_RUN_MS,
-    ): Boolean = (nowMs - startedMs - pausedMs) > limitMs
-
-    internal sealed interface SpillCheck {
-        data class Checked(val verdict: MainScreenSpill.Verdict?) : SpillCheck
-        data object Skipped : SpillCheck
-    }
-
-    /**
-     * Checks main-screen spills inside [HandsControl.automatic] so the caller can tell a clean
-     * check ([SpillCheck.Checked] with null) apart from one skipped because the user took control
-     * ([SpillCheck.Skipped]).
-     */
-    internal fun checkSpillOrSkip(
-        target: HandsDisplayTarget,
-        watch: HandsDisplayTarget.SpillWatch?,
-        excluded: Set<String>,
-        userTaps: List<MainScreenSpill.Tap>,
-    ): SpillCheck {
-        if (watch == null) return SpillCheck.Checked(null)
-        return runAutomatic(target) {
-            SpillCheck.Checked(target.checkSpill(watch, excluded, userTaps))
-        } ?: SpillCheck.Skipped
-    }
-
-    internal data class HandoverSync(
-        val controlVersion: Long,
-        val lastResult: String?,
-        val loopNote: String?,
-        val pendingSpillWatch: HandsDisplayTarget.SpillWatch?,
-        val handoverOccurred: Boolean,
-        val spillRecovered: Boolean = false,
-    )
-
-    /**
-     * Waits for Automatic control at the top of a step, settles after any user handover, updates
-     * [lastResult] so the model knows the screen may have been changed by the user, and replays a
-     * deferred main-screen spill check if one was skipped during takeover and is still within its
-     * fresh observation window.
-     */
-    internal fun syncControlBeforeStep(
-        target: HandsDisplayTarget,
-        lastControlVersion: Long?,
-        watch: HandsLoopWatch,
-        lastResult: String?,
-        loopNote: String?,
-        pendingSpillWatch: HandsDisplayTarget.SpillWatch?,
-        handoverAlreadyNoted: Boolean,
-        excluded: Set<String>,
-        userTaps: () -> List<MainScreenSpill.Tap>,
-        onHandover: (String) -> Unit = {},
-        settle: (Long) -> Boolean = ::sleepOrStop,
-        awaitFrame: (HandsDisplayTarget) -> Unit = ::awaitFreshFrame,
-        nowNanos: () -> Long = System::nanoTime,
-        uptimeMs: () -> Long = SystemClock::uptimeMillis,
-    ): HandoverSync? {
-        var controlVersion = awaitScreenControlVersion(target, nowNanos) ?: return null
-        if (lastControlVersion == null) {
-            return HandoverSync(
-                controlVersion = controlVersion,
-                lastResult = lastResult,
-                loopNote = loopNote,
-                pendingSpillWatch = null,
-                handoverOccurred = false,
-            )
-        }
-        var prevVersion = lastControlVersion
-        var updatedLastResult = lastResult
-        var updatedLoopNote = loopNote
-        var pendingSpill = pendingSpillWatch
-        var handoverOccurred = false
-        var spillRecovered = false
-        var noted = handoverAlreadyNoted
-
-        while (true) {
-            while (controlVersion != prevVersion) {
-                handoverOccurred = true
-                watch.reset()
-                updatedLoopNote = null
-                if (!noted) {
-                    updatedLastResult = HANDED_OVER_RESULT
-                    onHandover("the user took control; waiting for a fresh look")
-                    noted = true
-                }
-                // Let the virtual display publish the post-input frame past AgentDisplay's 100 ms throttle.
-                if (!settle(HANDOVER_SETTLE_MS)) return null
-                prevVersion = controlVersion
-                controlVersion = awaitScreenControlVersion(target, nowNanos) ?: return null
-            }
-
-            val spillWatch = pendingSpill ?: break
-            if (uptimeMs() - spillWatch.since > HandsDisplayTarget.SPILL_WINDOW_MS) {
-                pendingSpill = null
-                clearFrameGuard()
-                updatedLastResult = HANDED_OVER_SPILL_SKIPPED_RESULT
-                break
-            }
-            val taps = userTaps()
-            val beforeCheckNanos = nowNanos()
-            when (val check = checkSpillOrSkip(target, spillWatch, excluded, taps)) {
-                SpillCheck.Skipped -> {
-                    // Another takeover started before the deferred spill check ran; wait again.
-                    controlVersion = awaitScreenControlVersion(target, nowNanos) ?: return null
-                    continue
-                }
-                is SpillCheck.Checked -> {
-                    pendingSpill = null
-                    when (val verdict = check.verdict) {
-                        is MainScreenSpill.PullBack -> {
-                            guardFramesFromNow(beforeCheckNanos)
-                            spillRecovered = true
-                            val pkg = verdict.arrival.packageName ?: "app"
-                            updatedLastResult =
-                                "$HANDED_OVER_RESULT $pkg had opened on the main screen and was restored to the virtual screen."
-                            if (!settle(OPEN_APP_SETTLE_MS)) return null
-                            controlVersion = awaitScreenControlVersion(target, nowNanos) ?: return null
-                        }
-                        is MainScreenSpill.InUse -> {
-                            clearFrameGuard()
-                            val pkg = verdict.arrival.packageName ?: "app"
-                            updatedLastResult =
-                                "$HANDED_OVER_RESULT $pkg had opened on the main screen where it is currently in use; left on main screen."
-                        }
-                        null -> Unit
-                    }
-                    if (controlVersion == prevVersion) break
-                }
-            }
-        }
-
-        if ((handoverOccurred || spillRecovered) && frameGuardSince != null) {
-            awaitFrame(target)
-            if (stop.get()) return null
-        }
-
-        return HandoverSync(
-            controlVersion = controlVersion,
-            lastResult = updatedLastResult,
-            loopNote = updatedLoopNote,
-            pendingSpillWatch = pendingSpill,
-            handoverOccurred = handoverOccurred,
-            spillRecovered = spillRecovered,
-        )
-    }
+    ): Boolean = (nowMs - startedMs) > limitMs
 
     internal data class AppHintOutcome(
-        val lastControlVersion: Long?,
         val lastResult: String,
-        val pendingSpillWatch: HandsDisplayTarget.SpillWatch?,
-        val handoverNoted: Boolean,
     )
 
     /**
-     * Opens the caller-named [app] before the first model step, syncing [lastControlVersion] to
-     * the version observed when opening began so an earlier takeover is not misattributed to after
-     * the launch. Returns null if stopped or closed while waiting.
+     * Opens the caller-named [app] before the first model step. Returns null if stopped while
+     * waiting.
      */
     internal fun openAppHint(
         target: HandsDisplayTarget,
         hint: String,
         app: HandsApps.App?,
-        excluded: Set<String>,
-        userTaps: () -> List<MainScreenSpill.Tap>,
-        onAppStarted: (packageName: String, unmuted: Boolean) -> Unit = { _, _ -> },
+        onAppStarted: (packageName: String) -> Unit = {},
         settle: (Long) -> Boolean = ::sleepOrStop,
-        awaitFrame: (HandsDisplayTarget) -> Unit = ::awaitFreshFrame,
-        nowNanos: () -> Long = System::nanoTime,
     ): AppHintOutcome? {
-        val openVersion = awaitScreenControlVersion(target, nowNanos) ?: return null
-        val syncedControlVersion = if (target.control != null) openVersion else null
         if (stop.get()) return null
         if (app == null) {
             return AppHintOutcome(
-                lastControlVersion = syncedControlVersion,
                 lastResult = "no installed app matches “$hint”; open the one you need yourself.",
-                pendingSpillWatch = null,
-                handoverNoted = false,
             )
         }
-        val spillWatch = target.armSpillWatch()
-        guardFramesFromNow(nowNanos())
         val res = target.openApp(app.packageName)
-        if (res == ShellService.START_ERROR && isControlChanged(target, openVersion)) {
-            clearFrameGuard()
-            return AppHintOutcome(
-                lastControlVersion = syncedControlVersion,
-                lastResult = "the user took control before ${app.label} was opened; look at the screen before acting.",
-                pendingSpillWatch = null,
-                handoverNoted = true,
-            )
-        }
         if (!settle(OPEN_APP_SETTLE_MS)) return null
-        val spillCheck = checkSpillOrSkip(target, spillWatch, excluded, userTaps())
-        val unmuted = res == ShellService.START_OK_UNMUTED
-        if (spillCheck is SpillCheck.Skipped) {
-            resolveFrameGuardAfterSkippedLaunchSpill(res)
-            val pending = if (res != ShellService.START_IN_USE_ON_MAIN) spillWatch else null
-            if (res == ShellService.START_OK || unmuted) {
-                onAppStarted(app.packageName, unmuted)
-            }
-            return AppHintOutcome(
-                lastControlVersion = syncedControlVersion,
-                lastResult = HANDED_OVER_RESULT,
-                pendingSpillWatch = pending,
-                handoverNoted = true,
-            )
-        }
-        val spill = (spillCheck as SpillCheck.Checked).verdict
-        val result = if (spill is MainScreenSpill.PullBack) {
-            onAppStarted(app.packageName, unmuted)
-            if (!settle(OPEN_APP_SETTLE_MS)) return null
-            awaitFrame(target)
-            if (unmuted) "opened ${app.label} (restored to virtual screen; audio muting unavailable, sound may play on the phone)."
-            else "opened ${app.label} (restored to virtual screen)."
-        } else if (spill is MainScreenSpill.InUse) {
-            clearFrameGuard()
-            "app ${app.label} is currently in use on the main screen; left on main screen."
-        } else if (res == ShellService.START_OK || unmuted) {
-            onAppStarted(app.packageName, unmuted)
-            if (!settle(OPEN_APP_SETTLE_MS)) return null
-            awaitFrame(target)
-            if (unmuted) "opened ${app.label} (audio muting unavailable; sound may play on the phone)."
-            else "opened ${app.label}."
-        } else if (res == ShellService.START_IN_USE_ON_MAIN) {
-            clearFrameGuard()
-            "user is currently using ${app.label} on the main screen; waiting or continue on main screen."
+        val result = if (res == 0) {
+            onAppStarted(app.packageName)
+            "opened ${app.label}."
         } else {
-            clearFrameGuard()
             "could not open ${app.label} (code $res)."
         }
-        return AppHintOutcome(
-            lastControlVersion = syncedControlVersion,
-            lastResult = result,
-            pendingSpillWatch = null,
-            handoverNoted = false,
-        )
+        return AppHintOutcome(lastResult = result)
     }
 
     internal data class OpenAppStepOutcome(
         val lastResult: String?,
-        val pendingSpillWatch: HandsDisplayTarget.SpillWatch?,
-        val handedOverStep: Boolean,
     )
 
     /**
@@ -582,112 +273,21 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         target: HandsDisplayTarget,
         action: HandsAction.OpenApp,
         app: HandsApps.App,
-        controlVersion: Long,
-        excluded: Set<String>,
-        userTaps: () -> List<MainScreenSpill.Tap>,
-        onAppStarted: (packageName: String, unmuted: Boolean) -> Unit = { _, _ -> },
+        onAppStarted: (packageName: String) -> Unit = {},
         settle: (Long) -> Boolean = ::sleepOrStop,
-        awaitFrame: (HandsDisplayTarget) -> Unit = ::awaitFreshFrame,
-        nowNanos: () -> Long = System::nanoTime,
     ): OpenAppStepOutcome? {
-        val spillWatch = target.armSpillWatch()
-        guardFramesFromNow(nowNanos())
         val res = if (action.cold) target.restartApp(app.packageName) else target.openApp(app.packageName)
-        if (res == ShellService.START_ERROR && isControlChanged(target, controlVersion)) {
-            clearFrameGuard()
-            return OpenAppStepOutcome(
-                lastResult = null,
-                pendingSpillWatch = null,
-                handedOverStep = true,
-            )
-        }
         if (!settle(OPEN_APP_SETTLE_MS)) return null
-        val spillCheck = checkSpillOrSkip(target, spillWatch, excluded, userTaps())
-        val unmuted = res == ShellService.START_OK_UNMUTED
-        if (spillCheck is SpillCheck.Skipped) {
-            resolveFrameGuardAfterSkippedLaunchSpill(res)
-            val pending = if (res != ShellService.START_IN_USE_ON_MAIN) spillWatch else null
-            val result = if (res == ShellService.START_OK || unmuted) {
-                onAppStarted(app.packageName, unmuted)
-                if (unmuted) "opened ${app.label} (audio muting unavailable; sound may play on the phone)."
-                else "opened ${app.label}."
-            } else if (res == ShellService.START_IN_USE_ON_MAIN) {
-                "cannot open ${app.label}: user is currently using it on the main screen."
-            } else {
-                "could not open ${app.label} (code $res)."
-            }
-            return OpenAppStepOutcome(
-                lastResult = result,
-                pendingSpillWatch = pending,
-                handedOverStep = false,
-            )
-        }
-        val spill = (spillCheck as SpillCheck.Checked).verdict
-        val result = if (spill is MainScreenSpill.PullBack) {
-            onAppStarted(app.packageName, unmuted)
-            if (!settle(OPEN_APP_SETTLE_MS)) return null
-            awaitFrame(target)
-            if (unmuted) "opened ${app.label} (restored to virtual screen; audio muting unavailable, sound may play on the phone)."
-            else "opened ${app.label} (restored to virtual screen)."
-        } else if (spill is MainScreenSpill.InUse) {
-            clearFrameGuard()
-            "cannot open ${app.label}: user is currently using it on the main screen."
-        } else if (res == ShellService.START_OK || unmuted) {
-            onAppStarted(app.packageName, unmuted)
-            if (!settle(OPEN_APP_SETTLE_MS)) return null
-            awaitFrame(target)
-            if (unmuted) "opened ${app.label} (audio muting unavailable; sound may play on the phone)."
-            else "opened ${app.label}."
-        } else if (res == ShellService.START_IN_USE_ON_MAIN) {
-            clearFrameGuard()
-            "cannot open ${app.label}: user is currently using it on the main screen."
+        val result = if (res == 0) {
+            onAppStarted(app.packageName)
+            "opened ${app.label}."
         } else {
-            clearFrameGuard()
             "could not open ${app.label} (code $res)."
         }
-        return OpenAppStepOutcome(
-            lastResult = result,
-            pendingSpillWatch = null,
-            handedOverStep = false,
-        )
+        return OpenAppStepOutcome(lastResult = result)
     }
 
-    private fun isControlChanged(target: HandsDisplayTarget, controlVersion: Long?): Boolean {
-        val control = target.control ?: return false
-        return (controlVersion != null && control.version != controlVersion) ||
-            control.current != HandsControl.State.Automatic
-    }
-
-    private fun <T> runAutomatic(target: HandsDisplayTarget, block: () -> T): T? {
-        val control = target.control ?: return block()
-        return control.automatic(block)
-    }
-
-    private class ManualStep(val instruction: String? = null) : RuntimeException()
-
-    private fun requestPhone() {
-        if (!::display.isInitialized || !display.canHandOff || !canInspect() || !phoneRequested.compareAndSet(false, true)) return
-        phoneDecision.countDown()
-        runModelJob.cancel()
-        inFlightDecision.get()?.cancel()
-        ownPendingRequest()?.let { RiskGate.decide(it.id, RiskDecision.DENY) }
-    }
-
-    private fun handoffOutcome(instruction: String?): Outcome {
-        progress(HandsRunProgress.Phase.WAITING_USER)
-        val prompt = instruction ?: context.getString(R.string.nm_hands_background_protected)
-        if (!::display.isInitialized || !display.canHandOff || !display.driverReady()) return Outcome.NeedsUser(prompt)
-        if (!phoneRequested.get() && canInspect()) {
-            capsule.offerPhone(prompt)
-            phoneDecision.await(60, TimeUnit.SECONDS)
-        }
-        if (!canInspect()) return Outcome.Stopped(stopReason.get() ?: "The screen or account changed.")
-        if (phoneRequested.get()) {
-            val moved = runCatching { display.handOffToPhone() }.getOrDefault(false)
-            return Outcome.NeedsUser(context.getString(if (moved) R.string.nm_hands_handed_over else R.string.nm_hands_handoff_unavailable))
-        }
-        return Outcome.NeedsUser(prompt)
-    }
+    internal class ManualStep(val instruction: String) : RuntimeException(instruction)
 
     private class RunStopped(message: String) : RuntimeException(message)
 
@@ -703,31 +303,19 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         progressToken?.let { HandsRunProgress.update(it, phase, step, action, appLabel, summary, previewPath) }
     }
 
-    private fun checkRunning(requireBridge: Boolean = true) {
+    private fun checkRunning() {
         if (stop.get()) throw RunStopped(stopReason.get() ?: "stopped")
         approvalContext[Job]?.let { caller ->
             if (!caller.isActive) throw RunStopped("The chat stopped this screen task.")
-            if (owner?.let { HandsReplayAccess.current(context, it) } != true ||
-                eventSession?.let(SessionAccess::isLocked) == true
-            ) throw RunStopped("The account or chat is locked or changed.")
+            if (eventSession?.let(SessionAccess::isLocked) == true) throw RunStopped("The account or chat is locked or changed.")
         }
-        if (!Hands.enabled(context) || Hands.backgroundScreen(context) != background) {
+        if (!Hands.enabled(context)) {
             throw RunStopped("The screen operation setting changed.")
         }
-        if (background && !canInspect(requireBridge)) throw RunStopped("The screen, account or permission changed.")
-        if (phoneRequested.get()) throw ManualStep()
     }
-
-    private fun roots(svc: MinisAccessibilityService): List<AccessibilityNodeInfo> =
-        if (background) display.roots() else svc.rootNodes()
 
     private fun foregroundPackage(svc: MinisAccessibilityService): String? =
-        if (background) display.foregroundPackage() else svc.foregroundPackage().first
-
-    private fun resolveApp(name: String): HandsApps.App? {
-        return if (background) HandsApps.exactTarget(HandsApps.launchable(context), name)
-        else HandsApps.resolve(context, name)
-    }
+        svc.foregroundPackage().first
 
     fun run(opts: Options): Result {
         approvalContext = opts.approvalContext
@@ -744,7 +332,6 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         progressToken = HandsRunProgress.begin(
             sessionId = opts.sessionId,
             runId = runId,
-            background = background,
             appLabel = memoryAppLabel,
             summary = memoryTitle,
         )
@@ -756,16 +343,12 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         val where = Provenance.Hands(runId)
         val calling = where + (opts.sessionId?.let { Provenance.Session(it) } ?: EmptyCoroutineContext)
         eventSession = opts.sessionId
-        owner = if (background || approvalContext[Job] != null) HandsReplayAccess.ticket(context) else null
         val traceDir = traceDir(opts.sessionId, runId)
         writeMeta(traceDir, memoryTitle, opts.task, memoryAppLabel)
         var lastScreen: String? = null
         var steps = 0
         val model = Hands.screenModel(context)
         gateSession = opts.sessionId ?: "hands"
-        imeConsent = null
-        imeFailures = 0
-        pausedHandoverMs = 0L
         SessionActivityTracker.setCameraSuppressActive(true) // one capsule at a time: ours, not OpenMinis'
         capsule.onStop = { requestStop("the user tapped Stop") }
         capsule.onContinue = { userSignal.get()?.countDown() }
@@ -775,241 +358,55 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         capsule.onAllow = { ownPendingRequest()?.let { RiskGate.decide(it.id, RiskDecision.ALLOW_ONCE) } }
         capsule.onDeny = { ownPendingRequest()?.let { RiskGate.decide(it.id, RiskDecision.DENY) } }
         val started = SystemClock.elapsedRealtime()
-        val screenOff = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_SCREEN_OFF) requestStop("The phone was locked or turned off.")
-            }
-        }
-        var listening = false
-        var accessMonitor: Job? = null
-        var displayTarget: HandsDisplayTarget? = null
-        var frameForwardJob: Job? = null
-        var tapListener: ((MinisAccessibilityService.RecordedEvent) -> Unit)? = null
-        var a11ySvc: MinisAccessibilityService? = null
-        val userTaps = ConcurrentLinkedDeque<MainScreenSpill.Tap>()
         try {
             synchronized(stopLock) { workerThread = Thread.currentThread() }
             if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model?.label)
             val svc = MinisAccessibilityService.getInstance()
                 ?: return finish(Outcome.Failed("the accessibility service is not running"), steps, runId, lastScreen, traceDir, log, model?.label)
-            a11ySvc = svc
-            val listener: (MinisAccessibilityService.RecordedEvent) -> Unit = { rec ->
-                if (rec.type == "TYPE_VIEW_CLICKED" || rec.type == "TYPE_VIEW_LONG_CLICKED") {
-                    if (rec.packageName != context.packageName && rec.displayId == Display.DEFAULT_DISPLAY) {
-                        userTaps.addLast(MainScreenSpill.Tap(rec.eventTime, rec.packageName))
-                        while (userTaps.size > 50) userTaps.pollFirst()
-                    }
-                }
-            }
-            svc.addEventListener(listener)
-            tapListener = listener
             if (Build.VERSION.SDK_INT < Hands.MIN_SDK) {
                 return finish(Outcome.Failed("screenshots need Android 11"), steps, runId, lastScreen, traceDir, log, model?.label)
             }
             if (model == null) return finish(Outcome.Failed("no model that can see pictures is configured"), steps, runId, lastScreen, traceDir, log, null)
-            checkRunning(requireBridge = false)
-            val app = opts.appHint?.takeIf { it.isNotBlank() }?.let(::resolveApp)
+            checkRunning()
+            val app = opts.appHint?.takeIf { it.isNotBlank() }?.let { HandsApps.resolve(context, it) }
             if (app != null) {
                 memoryAppLabel = app.label
                 writeMeta(traceDir, memoryTitle, opts.task, app.label)
             }
-            if (background) {
-                if (app == null) {
-                    return finish(Outcome.Infeasible("Choose one installed app for --app, using its package name or a unique exact app name."), steps, runId, lastScreen, traceDir, log, model.label)
-                }
-                androidx.core.content.ContextCompat.registerReceiver(context, screenOff,
-                    IntentFilter(Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-                listening = true
-                // Revoke while a model request or approval is waiting. Coming back to the
-                // same account later cannot revive that run or its last visible frame.
-                val needsConnection = AtomicBoolean(!HandsDisplayHost.isReady())
-                accessMonitor = CoroutineScope(Dispatchers.Main.immediate).launch {
-                    launch {
-                        combine(AppAccess.locked, SessionAccess.revision, HandsReplayAccess.changes) { appLocked, _, _ ->
-                            appLocked || !canInspect(requireBridge = !needsConnection.get())
-                        }.collect { if (it) requestStop("The screen or account was locked or changed.") }
-                    }
-                    // Android can remove the Stop overlay while the model is awaiting a reply.
-                    // These system permissions do not emit any of the account or lock signals.
-                    while (!stop.get()) {
-                        delay(500L)
-                        if (!canInspect(requireBridge = !needsConnection.get()) || MinisAccessibilityService.getInstance() !== svc) {
-                            requestStop("The screen or its controls are no longer available.")
-                        }
-                    }
-                }
-                capsule.previewAllowed = { canInspect() && !phoneRequested.get() }
-                capsule.canHandOff = { ::display.isInitialized && display.canHandOff && canInspect() }
-                capsule.onPhone = ::requestPhone
-                capsule.togglePause = {
-                    inspection.toggle().also { paused ->
-                        if (paused) {
-                            progress(HandsRunProgress.Phase.PAUSED)
-                            inFlightDecision.get()?.cancel()
-                        } else {
-                            progress(HandsRunProgress.Phase.LOOKING)
-                        }
-                    }
-                }
-                capsule.capturePreview = {
-                    if (::display.isInitialized && canInspect()) display.preview()
-                    else PreviewCapture.Pending
-                }
-                check(capsule.showBeforeBackgroundRun()) { "The Stop control could not be shown." }
-                checkRunning(requireBridge = !needsConnection.get())
-                if (needsConnection.get()) {
-                    progress(HandsRunProgress.Phase.CONNECTING)
-                    val connected = try {
-                        HandsWireless.hasIdentity(context) && runBlocking(runModelJob) {
-                            HandsWireless.reconnect(context)
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        checkRunning(requireBridge = false)
-                        throw cancelled
-                    }
-                    checkRunning(requireBridge = false)
-                    if (!connected) return finish(Outcome.Infeasible("Open Screen Operation settings and connect the background screen."),
-                        steps, runId, lastScreen, traceDir, log, model.label)
-                    needsConnection.set(false)
-                }
-                checkRunning()
-                display = BackgroundHandsDisplay.open(context, svc, app, ::checkRunning)
-                checkRunning()
-                progress(
-                    HandsRunProgress.Phase.STARTING,
-                    appLabel = app.label,
-                )
-            }
             val provider = ProviderFactory.create(model.instance, model.apiKey, model.entry.model, context)
-            val apps = if (background) listOfNotNull(app) else HandsApps.launchable(context)
-            val system = HandsPrompt.system(opts.task, apps.map { it.label }.take(MAX_APPS_IN_PROMPT), opts.agentName, opts.language) +
-                if (background) "\nYou are operating only the named app on a separate display. Home and switching apps are unavailable. For logins, protected screens or steps that a person must perform in the app, use take_over. The user can choose to bring the open app to their phone and finish there. Use ask_user for a question they can answer in chat." else ""
+            val apps = HandsApps.launchable(context)
+            val system = HandsPrompt.system(opts.task, apps.map { it.label }.take(MAX_APPS_IN_PROMPT), opts.agentName, opts.language)
             val turns = mutableListOf<Turn>()
             var lastResult: String? = null
             var formatErrors = 0
             var blackScreens = 0
             var frameWaits = 0
             var modelErrors = 0
-            var windowChanges = 0
-            var interruptedLooks = 0
             // Refuse repeated input and short navigation cycles before dispatching gestures.
-            var watch = HandsLoopWatch()
-            var loopNote: String? = null
+            val watch = HandsLoopWatch()
 
             val dm = context.resources.displayMetrics
-            // The background screen is its own display: the foreground targets below never apply there.
-            val target: HandsDisplayTarget = if (!background && Hands.virtualScreenEnabled(context)) {
-                if (!SharedShell.isReady()) {
-                    return finish(
-                        Outcome.Failed(context.getString(R.string.nm_hands_virtual_screen_unavailable)),
-                        steps, runId, lastScreen, traceDir, log, model.label,
-                    )
-                }
-                try {
-                    val shell = SharedShell.shell.value!!
-                    val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                    val agentDisplay = AgentDisplay(shell, dm.widthPixels, dm.heightPixels, dm.densityDpi, displayManager)
-                    VirtualDisplayTarget(agentDisplay, shell, context)
-                } catch (t: Throwable) {
-                    AppLogger.warning(TAG, "failed to create virtual display target: ${t.message}")
-                    return finish(
-                        Outcome.Failed(context.getString(R.string.nm_hands_virtual_screen_init_failed, t.message ?: "unknown")),
-                        steps, runId, lastScreen, traceDir, log, model.label,
-                    )
-                }
-            } else {
-                MainDisplayTarget(context, svc, dm.widthPixels, dm.heightPixels)
-            }
-            displayTarget = target
-            frameForwardJob = if (target.isVirtual) {
-                capsule.setPipInput(target.pipInput)
-                capsule.setPreviewFlow(target.previewFrames)
-                Hands.setLiveFrames(target.previewFrames?.value)
-                target.previewFrames?.let { flow ->
-                    CoroutineScope(Dispatchers.Default).launch {
-                        flow.collect { Hands.setLiveFrames(it) }
-                    }
-                }
-            } else {
-                capsule.setPipInput(null)
-                capsule.setPreviewFlow(null)
-                Hands.setLiveFrames(null)
-                null
-            }
-
-            var lastControlVersion: Long? = target.control?.version
-            var pendingSpillWatch: HandsDisplayTarget.SpillWatch? = null
-            var handoverNoted = false
+            val target: HandsDisplayTarget = MainDisplayTarget(context, svc, dm.widthPixels, dm.heightPixels)
 
             // The app the caller named comes first, before the model looks.
             opts.appHint?.takeIf { it.isNotBlank() }?.let { hint ->
-                if (background) {
-                    progress(
-                        HandsRunProgress.Phase.OPENING_APP,
-                        appLabel = app?.label,
-                    )
-                    lastResult = if (app != null) {
-                        memoryApp = app.packageName
-                        memoryTicket = HandsRunMemory.shared.begin(opts.sessionId, app.packageName)
-                        Thread.sleep(OPEN_APP_SETTLE_MS); "opened ${app.label}."
-                    } else "no installed app matches “$hint”; open the one you need yourself."
-                } else {
-                    val outcome = openAppHint(
-                        target = target,
-                        hint = hint,
-                        app = HandsApps.resolve(context, hint),
-                        excluded = notSpills,
-                        userTaps = { userTaps.toList() },
-                        onAppStarted = { pkg, unmuted ->
-                            memoryApp = pkg
-                            memoryTicket = HandsRunMemory.shared.begin(opts.sessionId, pkg)
-                            if (unmuted) capsule.setAudioNotice(context.getString(R.string.nm_hands_audio_unmuted_note))
-                        },
-                    ) ?: return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    lastControlVersion = outcome.lastControlVersion
-                    lastResult = outcome.lastResult
-                    pendingSpillWatch = outcome.pendingSpillWatch
-                    handoverNoted = outcome.handoverNoted
-                }
+                val outcome = openAppHint(
+                    target = target,
+                    hint = hint,
+                    app = app,
+                    onAppStarted = { pkg ->
+                        memoryApp = pkg
+                        memoryTicket = HandsRunMemory.shared.begin(opts.sessionId, pkg)
+                    },
+                ) ?: return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                lastResult = outcome.lastResult
                 log += "open $hint → $lastResult"
             }
 
             while (opts.maxSteps <= 0 || steps < opts.maxSteps) {
-                val observation = if (background) inspection.observation() else null
-                var syncControlVersion = 0L
-                if (background) {
-                    checkRunning()
-                    if (SystemClock.elapsedRealtime() - started > MAX_RUN_MS) {
-                        return finish(Outcome.Stopped("the run hit its time limit"), steps, runId, lastScreen, traceDir, log, model.label)
-                    }
-                } else {
-                    if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    val sync = syncControlBeforeStep(
-                        target = target,
-                        lastControlVersion = lastControlVersion,
-                        watch = watch,
-                        lastResult = lastResult,
-                        loopNote = loopNote,
-                        pendingSpillWatch = pendingSpillWatch,
-                        handoverAlreadyNoted = handoverNoted,
-                        excluded = notSpills,
-                        userTaps = { userTaps.toList() },
-                        onHandover = { msg -> log += if (steps > 0) "after step $steps: $msg" else msg },
-                    ) ?: return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    syncControlVersion = sync.controlVersion
-                    lastControlVersion = if (target.control != null) syncControlVersion else null
-                    lastResult = sync.lastResult
-                    loopNote = sync.loopNote
-                    pendingSpillWatch = sync.pendingSpillWatch
-                    handoverNoted = false
-                    if (isRunTimeLimitExceeded(SystemClock.elapsedRealtime(), started)) {
-                        return finish(Outcome.Stopped("the run hit its time limit"), steps, runId, lastScreen, traceDir, log, model.label)
-                    }
-                }
-                val controlVersion = syncControlVersion
-                if (background && observation == null) {
-                    Thread.sleep(150)
-                    continue
+                if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                if (isRunTimeLimitExceeded(SystemClock.elapsedRealtime(), started)) {
+                    return finish(Outcome.Stopped("the run hit its time limit"), steps, runId, lastScreen, traceDir, log, model.label)
                 }
                 steps++
                 val stepCarryDetail = lastStepSummary
@@ -1017,7 +414,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     ?: app?.label?.let { context.getString(R.string.nm_hands_fx_open, it) }
                     ?: context.getString(R.string.nm_hands_status_working)
                 progress(HandsRunProgress.Phase.LOOKING, step = steps, summary = stepCarryDetail)
-                if (!background) KeepAwake.a11yTouched()
+                KeepAwake.a11yTouched()
                 capsule.working(steps, stepCarryDetail)
 
                 // ── look ──
@@ -1025,67 +422,24 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 val screenH: Int
                 val jpeg: Jpeg?
                 val screenState: HandsScreenState
-                if (background) {
-                    val captured = screenshot(svc) ?: return finish(Outcome.Failed("could not take a screenshot"), steps, runId, lastScreen, traceDir, log, model.label)
-                    screenW = captured.width
-                    screenH = captured.height
-                    jpeg = try {
-                        if (backgroundFocusedField(svc)?.let(::secretField) == true) {
-                            throw ManualStep(context.getString(R.string.nm_hands_background_secret))
-                        }
-                        encode(captured)
-                    } catch (stale: HandsCaptureFailure) {
-                        // The app can replace its activity between the screenshot and focus check.
-                        // Nothing was sent to the model or dispatched to the app for this look.
-                        if (stale !is HandsCaptureFailure.WindowChanged &&
-                            stale !is HandsCaptureFailure.WindowPending) throw stale
-                        if (++interruptedLooks > 2) throw ManualStep(context.getString(R.string.nm_hands_background_protected))
-                        steps--
-                        continue
-                    } finally { captured.recycle() }
-                    interruptedLooks = 0
-                    val capturedJpeg = checkNotNull(jpeg)
-                    if (capturedJpeg.black) {
-                        throw ManualStep(context.getString(R.string.nm_hands_background_protected))
-                    }
-                    lastScreen = save(traceDir, steps, capturedJpeg, runId)
-                    screenState = HandsScreenState.READY
-                } else {
-                    val shot = screenshot(svc, target)
-                    if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    if (isControlChanged(target, controlVersion)) {
-                        shot?.recycle()
-                        steps--
-                        continue
-                    }
-                    screenW = shot?.width ?: target.width
-                    screenH = shot?.height ?: target.height
-                    jpeg = shot?.let { try { encode(it) } finally { it.recycle() } }
-                    screenState = HandsScreenState.classify(
-                        virtual = target.isVirtual,
-                        hasTask = target.hasTask(),
-                        hasAppWindow = ScreenWords.windowsOn(svc, target.displayId).any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION },
-                        hasFrame = jpeg != null,
-                        black = jpeg?.black == true,
-                    )
-                    if (screenState == HandsScreenState.WAITING_FOR_FRAME) {
-                        if (isControlChanged(target, controlVersion)) {
-                            steps--
-                            continue
-                        }
-                        frameWaits++
-                        if (frameWaits >= MAX_FRAME_WAITS) return finish(Outcome.Failed("the app did not provide a readable screen frame"), steps, runId, lastScreen, traceDir, log, model.label)
-                        steps--
-                        if (!sleepOrStop(500)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                        continue
-                    }
-                    frameWaits = 0
-                    if (isControlChanged(target, controlVersion)) {
-                        steps--
-                        continue
-                    }
-                    if (jpeg != null && screenState != HandsScreenState.EMPTY) lastScreen = save(traceDir, steps, jpeg, runId)
+                val shot = screenshot(svc, target)
+                if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                screenW = shot?.width ?: target.width
+                screenH = shot?.height ?: target.height
+                jpeg = shot?.let { try { encode(it) } finally { it.recycle() } }
+                screenState = HandsScreenState.classify(
+                    hasFrame = jpeg != null,
+                    black = jpeg?.black == true,
+                )
+                if (screenState == HandsScreenState.WAITING_FOR_FRAME) {
+                    frameWaits++
+                    if (frameWaits >= MAX_FRAME_WAITS) return finish(Outcome.Failed("the app did not provide a readable screen frame"), steps, runId, lastScreen, traceDir, log, model.label)
+                    steps--
+                    if (!sleepOrStop(500)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                    continue
                 }
+                frameWaits = 0
+                if (jpeg != null) lastScreen = save(traceDir, steps, jpeg, runId)
                 lastScreenFilePath = traceDir?.let { File(it, "step-$steps.jpg").takeIf(File::isFile)?.absolutePath }
                 if (lastScreenFilePath != null) {
                     progress(HandsRunProgress.Phase.LOOKING, step = steps, previewPath = lastScreenFilePath)
@@ -1094,56 +448,40 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     blackScreens++
                     if (blackScreens > 2) return finish(Outcome.Infeasible("the screen stays protected (black screenshot); the app does not allow it to be read"), steps, runId, lastScreen, traceDir, log, model.label)
                     log += "step $steps: protected screen — handed to the user"
-                    val cont = takeOver(target, context.getString(com.openminis.app.R.string.nm_hands_protected_screen))
+                    val cont = takeOver(context.getString(com.openminis.app.R.string.nm_hands_protected_screen))
                     if (!cont || stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    lastControlVersion = target.control?.version
                     watch.reset()
-                    loopNote = null
                     lastResult = "the screen was protected (payment, authorization or banking); the user did that part and says to continue."
                     continue
                 }
                 blackScreens = 0
 
                 // ── think ──
-                val emptyScreen = screenState == HandsScreenState.EMPTY
                 val observedResult = listOfNotNull(lastResult, jpeg?.let { watch.observation(it.print) })
                     .joinToString(" ").takeIf { it.isNotBlank() }
                 val turnText = HandsPrompt.turnText(
                     steps,
                     observedResult,
                     previousRun = memoryTicket?.previous.takeIf { turns.isEmpty() },
-                    emptyScreen = emptyScreen,
                 )
-                val currentImage = jpeg?.bytes?.takeUnless { emptyScreen }
+                val currentImage = jpeg?.bytes
                 val messages = buildMessages(turns, turnText, currentImage)
                 where.step = steps
                 val thinkingFrom = System.currentTimeMillis()
-                if (background && !inspection.current(checkNotNull(observation))) {
-                    steps--
-                    continue
-                }
                 val reply = try {
                     checkRunning()
                     HandsModelCall.await(
                         parentJob = runModelJob,
                         callingContext = calling,
                         timeoutMs = MODEL_TIMEOUT_MS,
-                        shouldCancel = {
-                            stop.get() || (background && !inspection.current(checkNotNull(observation)))
-                        },
+                        shouldCancel = { stop.get() },
                         onAttach = { handle -> inFlightDecision.set(handle) },
                         onDetach = { handle -> inFlightDecision.compareAndSet(handle, null) },
                     ) {
                         provider.sendMessage(messages, system, maxTokens = 1024, temperature = 0.0, thinkingLevel = ThinkingLevel.OFF).text
                     }
                 } catch (t: Throwable) {
-                    if (background) {
-                        checkRunning()
-                        if (!inspection.current(checkNotNull(observation))) {
-                            steps--
-                            continue
-                        }
-                    } else if (isStopFailure(t)) {
+                    if (isStopFailure(t)) {
                         return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     modelErrors++
@@ -1154,27 +492,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     continue
                 }
                 val thoughtMs = System.currentTimeMillis() - thinkingFrom
-                if (background) {
-                    checkRunning()
-                    // A pause during inference invalidates the old screenshot and its decision.
-                    if (!inspection.current(checkNotNull(observation))) {
-                        steps--
-                        continue
-                    }
-                    if (!display.stillObserved()) {
-                        // No input has been dispatched for this decision. A same-app dialog
-                        // gets a fresh look, while foreign and protected windows still stop the run.
-                        if (++windowChanges > 2) {
-                            throw ManualStep(context.getString(R.string.nm_hands_background_protected))
-                        }
-                        lastResult = "The target window changed before input. Inspect its current state."
-                        steps--
-                        continue
-                    }
-                    windowChanges = 0
-                } else {
-                    if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                }
+                if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                 val turn = Turn(turnText, currentImage, reply)
                 turns += turn
                 val parsed = try {
@@ -1188,38 +506,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     step(runId, steps, "unreadable", "failed", thoughtMs)
                     continue
                 }
-                if (background && !inspection.current(checkNotNull(observation))) {
-                    turns.removeAt(turns.lastIndex)
-                    steps--
-                    continue
-                }
                 formatErrors = 0
                 val action = parsed.action
-                if (background) {
-                    val prompt = when (action) {
-                        is HandsAction.InputText -> action.field
-                        is HandsAction.AskUser -> action.question.ifBlank { parsed.thought }
-                        is HandsAction.TakeOver -> action.reason.ifBlank { parsed.thought }
-                        else -> ""
-                    }
-                    if (TapWords.looksSecret(prompt)) {
-                        throw ManualStep(context.getString(R.string.nm_hands_background_secret))
-                    }
-                } else {
-                    // ── check handover before updating UI or loop watch ──
-                    if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    if (!awaitScreenControl(target)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    if (isControlChanged(target, controlVersion)) {
-                        watch.reset()
-                        loopNote = null
-                        lastResult = HANDED_OVER_RESULT
-                        handoverNoted = true
-                        log += "step $steps: the user took control; waiting for a fresh look"
-                        trace(traceDir, steps, parsed.thought, reply, lastResult.orEmpty(), lastScreen)
-                        step(runId, steps, actionWord(action), "handed_over", thoughtMs)
-                        continue
-                    }
-                }
+                if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                 val stepSummary = summarizeStep(parsed.thought, action)
                 lastStepSummary = stepSummary
                 capsule.working(steps, stepSummary)
@@ -1233,7 +522,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 log += "step $steps: ${action.describe()}" + (parsed.thought.takeIf { it.isNotBlank() }?.let { " — ${it.take(100)}" } ?: "")
 
                 // Refused proposals are recorded as such and never reach the input driver.
-                when (watch.step(if (emptyScreen) intArrayOf(0) else jpeg!!.print, action)) {
+                when (watch.step(jpeg!!.print, action)) {
                     HandsLoopWatch.Verdict.STOP -> {
                         val why = watch.stopMessage(action)
                         log += "step $steps: $why"
@@ -1251,27 +540,8 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     HandsLoopWatch.Verdict.FINE -> Unit
                 }
 
-                // An approval can arrive after the user paused and resumed the run.
-                // Reobserve before admitting an input based on that earlier frame.
-                fun approvalStillCurrent(): Boolean {
-                    checkRunning()
-                    if (!background || inspection.current(checkNotNull(observation))) return true
-                    turns.removeAt(turns.lastIndex)
-                    steps--
-                    watch = HandsLoopWatch()
-                    log += "Paused while awaiting approval. No input was sent."
-                    return false
-                }
-
                 // ── act ──
-                if (!screenState.allows(action)) {
-                    lastResult = "no action was performed: the virtual screen has no app open. Use open_app, ask_user or status; do not act on an earlier screenshot."
-                    trace(traceDir, steps, parsed.thought, reply, lastResult, null)
-                    step(runId, steps, actionWord(action), "refused", thoughtMs)
-                    continue
-                }
-                if (action !is HandsAction.KeyboardEnter) lastTypedUserCredential = false
-                var handedOverStep = false
+                if (action !is HandsAction.KeyboardEnter) credentialField = null
                 when (action) {
                     is HandsAction.Status -> {
                         trace(traceDir, steps, parsed.thought, reply, "finished", lastScreen)
@@ -1286,16 +556,10 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                         return finish(Outcome.NeedsUser(action.question.ifBlank { parsed.thought }), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     is HandsAction.TakeOver -> {
-                        val cont = if (background) {
-                            throw ManualStep(action.reason.ifBlank { parsed.thought }.ifBlank { context.getString(R.string.nm_hands_background_protected) })
-                        } else {
-                            takeOver(target, action.reason.ifBlank { parsed.thought })
-                        }
+                        val cont = takeOver(action.reason.ifBlank { parsed.thought })
                         step(runId, steps, "take_over", if (cont) "handed_over" else "stopped", thoughtMs)
                         if (!cont || stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                        lastControlVersion = target.control?.version
                         watch.reset()
-                        loopNote = null
                         lastResult = "the user did it themselves and says to continue; look at the screen as it is now."
                     }
                     is HandsAction.Click, is HandsAction.DoubleTap, is HandsAction.LongPress -> {
@@ -1308,12 +572,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                         }
                         // the label the model gave, read next to what the screen itself says is there
                         val targetLabel = action.tapTarget.orEmpty()
-                        val onScreen = if (background) ScreenWords.at(roots(svc), px, py)
-                        else ScreenWords.at(svc, target.displayId, px, py)
-                        val packageName = foregroundPackage(svc)
+                        val onScreen = ScreenWords.at(svc, target.displayId, px, py)
                         val gate = approveTap(
-                            svc, opts.sessionId, targetLabel, onScreen,
-                            if (background) null else target,
+                            svc, opts.sessionId, targetLabel, onScreen, target,
                             actionWord(action), px, py,
                         )
                         if (gate.denied != null) {
@@ -1324,316 +585,137 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                         // A remembered approval, or a payment that ran on one: the chat model
                         // sees it in the log and tells the user where it lives.
                         gate.notice?.let { log += it }
-                        if (background) {
-                            if (!approvalStillCurrent()) continue
-                            progress(
-                                HandsRunProgress.Phase.ACTING,
-                                step = steps,
-                                action = progressAction(action),
-                            )
-                            val ok = tapAction(svc, action, px, py, packageName, onScreen)
-                            lastResult = if (ok) "${action.describe()} at ($px, $py) was performed." else "the gesture at ($px, $py) was rejected by the system; try again or another way."
-                            Thread.sleep(TAP_SETTLE_MS)
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        val ok = capsule.withGesture(px, py, px, py) {
+                            capsule.stage.aim(px, py, fxLabel(action))
+                            if (!sleepOrStop(AIM_MS)) return@withGesture false
+                            when (action) {
+                                is HandsAction.LongPress -> { capsule.stage.hold(LONG_PRESS_MS); tap(svc, px, py, LONG_PRESS_MS) }
+                                is HandsAction.DoubleTap -> doubleTap({ tap(svc, px, py, 50) }) { capsule.stage.ripple(px, py) }
+                                else -> tap(svc, px, py, 60)
+                            }
+                        }
+                        if (!stop.get()) capsule.stage.ripple(px, py)
+                        if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        lastResult = if (ok) {
+                            "${action.describe()} at ($px, $py) was performed."
                         } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (gate.reobserve) {
-                                lastControlVersion = target.control?.version
-                                watch.reset()
-                                loopNote = null
-                                lastResult = gate.notice
-                                trace(traceDir, steps, parsed.thought, reply, lastResult.orEmpty(), lastScreen)
-                                step(runId, steps, actionWord(action), "handed_over", thoughtMs)
-                                continue
-                            }
-                            if (!awaitScreenControl(target)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (isControlChanged(target, controlVersion)) {
-                                handedOverStep = true
-                            } else {
-                                val spillWatch = target.armSpillWatch()
-                                val ok = if (target.isVirtual) {
-                                    when (action) {
-                                        is HandsAction.LongPress -> target.longPress(px, py)
-                                        is HandsAction.DoubleTap -> virtualDoubleTap(target, px, py)
-                                        else -> target.tap(px, py)
-                                    }
-                                } else {
-                                    val tapOk = capsule.withGesture(px, py, px, py) {
-                                        capsule.stage?.aim(px, py, fxLabel(action))
-                                        if (!sleepOrStop(AIM_MS)) return@withGesture false
-                                        when (action) {
-                                            is HandsAction.LongPress -> { capsule.stage?.hold(LONG_PRESS_MS); tap(svc, px, py, LONG_PRESS_MS) }
-                                            is HandsAction.DoubleTap -> doubleTap({ tap(svc, px, py, 50) }) { capsule.stage?.ripple(px, py) }
-                                            else -> tap(svc, px, py, 60)
-                                        }
-                                    }
-                                    if (!stop.get()) capsule.stage?.ripple(px, py)
-                                    tapOk
-                                }
-                                if (!ok && isControlChanged(target, controlVersion)) {
-                                    handedOverStep = true
-                                } else {
-                                    if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                                    val spillCheck = checkSpillOrSkip(target, spillWatch, notSpills, userTaps.toList())
-                                    if (spillCheck is SpillCheck.Skipped) {
-                                        if (ok) pendingSpillWatch = spillWatch
-                                        lastResult = if (ok) {
-                                            "${action.describe()} at ($px, $py) was performed."
-                                        } else {
-                                            "the gesture at ($px, $py) was rejected by the system; try again or another way."
-                                        }
-                                    } else {
-                                        val spill = (spillCheck as SpillCheck.Checked).verdict
-                                        lastResult = when {
-                                            spill is MainScreenSpill.PullBack ->
-                                                "${action.describe()} at ($px, $py) opened ${spill.arrival.packageName ?: "app"} on main screen, restored to virtual screen."
-                                            spill is MainScreenSpill.InUse ->
-                                                "${action.describe()} at ($px, $py) opened ${spill.arrival.packageName ?: "app"} on main screen where it is currently in use; left on main screen."
-                                            ok ->
-                                                "${action.describe()} at ($px, $py) was performed."
-                                            else ->
-                                                "the gesture at ($px, $py) was rejected by the system; try again or another way."
-                                        }
-                                    }
-                                }
-                            }
+                            "the gesture at ($px, $py) was rejected by the system; try again or another way."
                         }
                     }
                     is HandsAction.Swipe -> {
                         val (x1, y1) = action.from.toPixels(screenW, screenH)
                         val (x2, y2) = action.to.toPixels(screenW, screenH)
-                        if (background) {
-                            val ok = sweep(svc, x1, y1, x2, y2, SWIPE_MS, fxLabel(action))
-                            lastResult = if (ok) "swiped from ($x1, $y1) to ($x2, $y2)." else "the swipe was rejected by the system."
-                            Thread.sleep(SWIPE_SETTLE_MS)
-                        } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            val ok = if (target.isVirtual) {
-                                target.swipe(x1, y1, x2, y2, SWIPE_MS)
-                            } else {
-                                sweep(svc, x1, y1, x2, y2, SWIPE_MS, fxLabel(action))
-                            }
-                            if (!ok && isControlChanged(target, controlVersion)) {
-                                handedOverStep = true
-                            } else {
-                                lastResult = if (ok) "swiped from ($x1, $y1) to ($x2, $y2)." else "the swipe was rejected by the system."
-                                if (!sleepOrStop(SWIPE_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            }
-                        }
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        val ok = sweep(svc, x1, y1, x2, y2, SWIPE_MS, fxLabel(action))
+                        lastResult = if (ok) "swiped from ($x1, $y1) to ($x2, $y2)." else "the swipe was rejected by the system."
+                        if (!sleepOrStop(SWIPE_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     is HandsAction.Scroll -> {
                         val (from, to) = HandsScroll.gesture(action.direction, action.distance, screenW, screenH)
-                        if (background) {
-                            val ok = sweep(svc, from.first, from.second, to.first, to.second, SCROLL_MS, fxLabel(action))
-                            lastResult = if (ok) "scrolled ${action.direction}." else "the scroll was rejected by the system."
-                            Thread.sleep(SWIPE_SETTLE_MS)
-                        } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            val ok = if (target.isVirtual) {
-                                target.swipe(from.first, from.second, to.first, to.second, SCROLL_MS)
-                            } else {
-                                sweep(svc, from.first, from.second, to.first, to.second, SCROLL_MS, fxLabel(action))
-                            }
-                            if (!ok && isControlChanged(target, controlVersion)) {
-                                handedOverStep = true
-                            } else {
-                                lastResult = if (ok) "scrolled ${action.direction}." else "the scroll was rejected by the system."
-                                if (!sleepOrStop(SWIPE_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            }
-                        }
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        val ok = sweep(svc, from.first, from.second, to.first, to.second, SCROLL_MS, fxLabel(action))
+                        lastResult = if (ok) "scrolled ${action.direction}." else "the scroll was rejected by the system."
+                        if (!sleepOrStop(SWIPE_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     is HandsAction.InputText -> {
-                        if (background) {
-                            if (!TapWords.looksSecret(action.field)) capsule.stage?.say(fxLabel(action))
-                            lastResult = backgroundTypeText(svc, action)
-                            if (lastResult == HANDOFF) {
-                                throw ManualStep(context.getString(R.string.nm_hands_background_secret))
-                            }
-                            if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        if (!TapWords.looksSecret(action.field)) capsule.stage.say(fxLabel(action))
+                        val typedResult = typeText(svc, action, target)
+                        if (typedResult == null) {
+                            val cont = takeOver(context.getString(com.openminis.app.R.string.nm_hands_secret_field))
+                            if (!cont || stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                            watch.reset()
+                            lastResult = "the user handled the private field and says to continue."
                         } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (!target.isVirtual && !TapWords.looksSecret(action.field)) capsule.stage?.say(fxLabel(action))
-                            val typedResult = typeText(svc, action, target, controlVersion = controlVersion)
-                            if (typedResult == HANDED_OVER) {
-                                handedOverStep = true
-                            } else if (typedResult == HANDOFF) {
-                                val cont = takeOver(target, context.getString(com.openminis.app.R.string.nm_hands_secret_field))
-                                if (!cont || stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                                lastControlVersion = target.control?.version
-                                watch.reset()
-                                loopNote = null
-                                lastResult = "that field is a password or code field, which you never type; the user filled it in and says to continue."
-                                if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            } else {
-                                lastResult = typedResult
-                                if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            }
+                            lastResult = typedResult.feedback
+                            log[log.lastIndex] = "step $steps: $lastResult"
                         }
+                        if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        val outcome = when {
+                            typedResult == null -> "handed_over"
+                            typedResult.confirmed -> "ok"
+                            else -> "failed"
+                        }
+                        step(runId, steps, "type", outcome, thoughtMs)
                     }
                     HandsAction.KeyboardEnter -> {
                         // Enter in a messenger's field *is* the send button: the same card a tap on “Send” gets.
-                        val field = if (background) backgroundFocusedField(svc) else focusedField(svc, target)
-                        val allowProvidedSubmit = lastTypedUserCredential && !background &&
-                            SafetyLevels.autoApprovesLocal && isLocalTurn &&
-                            field != null && !paymentSecretField(field)
-                        lastTypedUserCredential = false
-                        if (field != null && secretField(field) && !allowProvidedSubmit) {
-                            if (background) throw ManualStep(context.getString(R.string.nm_hands_background_secret))
-                            if (SafetyLevels.autoApprovesLocal) {
-                                val cont = waitForUser(context.getString(com.openminis.app.R.string.nm_hands_secret_field))
-                                if (!cont) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                                lastResult = "that field is a password or code field; the user handled it and says to continue."
-                                Thread.sleep(TAP_SETTLE_MS)
-                                continue
-                            }
+                        val field = focusedField(svc, target)
+                        val allowProvidedSubmit = field != null && field == credentialField &&
+                            SafetyLevels.autoApprovesLocal && isLocalTurn && !paymentSecretField(field)
+                        credentialField = null
+                        if (SafetyLevels.autoApprovesLocal && field != null && secretField(field) && !allowProvidedSubmit) {
+                            val cont = takeOver(context.getString(R.string.nm_hands_secret_field))
+                            if (!cont || !sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                            watch.reset()
+                            lastResult = "that field is a password or code field; the user handled it and says to continue."
+                            continue
                         }
-                        val gate = if (background) approveEnter(svc, opts.sessionId, field)
-                        else approveEnter(svc, opts.sessionId, target)
+                        val gate = approveEnter(svc, opts.sessionId, target, field)
                         if (gate.denied != null) {
                             trace(traceDir, steps, parsed.thought, reply, "refused: ${gate.denied}", lastScreen)
                             step(runId, steps, "enter", "refused", thoughtMs)
                             return finish(Outcome.Infeasible("Enter was blocked. ${gate.denied}"), steps, runId, lastScreen, traceDir, log, model.label)
                         }
                         gate.notice?.let { log += it }
-                        if (background) {
-                            if (!approvalStillCurrent()) continue
-                            progress(
-                                HandsRunProgress.Phase.ACTING,
-                                step = steps,
-                                action = progressAction(action),
-                            )
-                            capsule.stage?.say(fxLabel(action))
-                            lastResult = if (backgroundFocusedField(svc) != field) {
-                                "the focused field changed; look at the screen again before submitting."
-                            } else pressEnter(field)
-                            Thread.sleep(TAP_SETTLE_MS)
-                        } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (!awaitScreenControl(target)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (isControlChanged(target, controlVersion)) {
-                                handedOverStep = true
-                            } else {
-                                if (!target.isVirtual) capsule.stage?.say(fxLabel(action))
-                                val enterResult = if (SafetyLevels.autoApprovesLocal && field != null && focusedField(svc, target) != field) {
-                                    "the focused field changed; look at the screen again before submitting."
-                                } else pressEnter(svc, target, controlVersion)
-                                if (enterResult == HANDED_OVER || (enterResult != "pressed Enter." && isControlChanged(target, controlVersion))) {
-                                    handedOverStep = true
-                                } else {
-                                    lastResult = enterResult
-                                    if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                                }
-                            }
-                        }
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        capsule.stage.say(fxLabel(action))
+                        lastResult = pressEnter(svc, target, field)
+                        if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     is HandsAction.OpenApp -> {
-                        if (background) {
-                            val requested = resolveApp(action.appName)
-                            progress(
-                                HandsRunProgress.Phase.OPENING_APP,
-                                step = steps,
-                                appLabel = requested?.label,
-                            )
-                            lastResult = if (requested?.packageName != display.foregroundPackage()) {
-                                return finish(Outcome.Infeasible("This background task is limited to its selected app."), steps, runId, lastScreen, traceDir, log, model.label)
-                            } else {
-                                "the selected app is already open."
-                            }
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        val app = HandsApps.resolve(context, action.appName)
+                        if (app != null) {
+                            val outcome = executeOpenAppStep(
+                                target = target,
+                                action = action,
+                                app = app,
+                                onAppStarted = { pkg ->
+                                    // A note from a multi-app run must not be reused as one app's history.
+                                    if (pkg != memoryApp) memoryTicket = null
+                                    capsule.stage.say(context.getString(com.openminis.app.R.string.nm_hands_fx_open, app.label))
+                                },
+                            ) ?: return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                            lastResult = outcome.lastResult
                         } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            val app = HandsApps.resolve(context, action.appName)
-                            if (app != null) {
-                                val outcome = executeOpenAppStep(
-                                    target = target,
-                                    action = action,
-                                    app = app,
-                                    controlVersion = controlVersion,
-                                    excluded = notSpills,
-                                    userTaps = { userTaps.toList() },
-                                    onAppStarted = { pkg, unmuted ->
-                                        // A note from a multi-app run must not be reused as one app's history.
-                                        if (pkg != memoryApp) memoryTicket = null
-                                        if (unmuted) capsule.setAudioNotice(context.getString(R.string.nm_hands_audio_unmuted_note))
-                                        if (!target.isVirtual) capsule.stage?.say(context.getString(com.openminis.app.R.string.nm_hands_fx_open, app.label))
-                                    },
-                                ) ?: return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                                if (outcome.handedOverStep) {
-                                    handedOverStep = true
-                                } else {
-                                    lastResult = outcome.lastResult
-                                    pendingSpillWatch = outcome.pendingSpillWatch
-                                }
-                            } else {
-                                lastResult = "no installed app matches “${action.appName}”. Installed: " + apps.take(40).joinToString(", ") { it.label } + ". Open it from the home screen if you must."
-                            }
+                            lastResult = "no installed app matches “${action.appName}”. Installed: " + apps.take(40).joinToString(", ") { it.label } + ". Open it from the home screen if you must."
                         }
                     }
                     HandsAction.Back -> {
-                        if (background) {
-                            capsule.stage?.say(fxLabel(action))
-                            val ok = display.back()
-                            lastResult = if (ok) "pressed Back." else "Back is unavailable here."
-                            Thread.sleep(TAP_SETTLE_MS)
-                        } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (!target.isVirtual) capsule.stage?.say(fxLabel(action))
-                            val ok = target.pressBack()
-                            if (!ok && isControlChanged(target, controlVersion)) {
-                                handedOverStep = true
-                            } else {
-                                lastResult = if (ok) "pressed Back." else "the Back action was rejected by the system."
-                                if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            }
-                        }
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        capsule.stage.say(fxLabel(action))
+                        val ok = target.pressBack()
+                        lastResult = if (ok) "pressed Back." else "the Back action was rejected by the system."
+                        if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     HandsAction.Home -> {
-                        if (background) return finish(Outcome.Infeasible("Home is unavailable in a single-app background task."), steps, runId, lastScreen, traceDir, log, model.label)
                         if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                        if (!target.isVirtual) capsule.stage?.say(fxLabel(action))
+                        capsule.stage.say(fxLabel(action))
                         val ok = target.pressHome()
-                        if (!ok && isControlChanged(target, controlVersion)) {
-                            handedOverStep = true
-                        } else {
-                            lastResult = if (ok) "went to the home screen." else "the Home action was rejected by the system."
-                            if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                        }
+                        lastResult = if (ok) "went to the home screen." else "the Home action was rejected by the system."
+                        if (!sleepOrStop(TAP_SETTLE_MS)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                     }
                     is HandsAction.Wait -> {
-                        if (background) {
-                            capsule.stage?.say(fxLabel(action))
-                            phoneDecision.await(action.seconds.toLong(), TimeUnit.SECONDS)
-                            checkRunning()
-                        } else {
-                            if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                            if (!target.isVirtual) capsule.stage?.say(fxLabel(action))
-                            if (!sleepOrStop(action.seconds * 1000L)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                        }
+                        if (stop.get()) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
+                        capsule.stage.say(fxLabel(action))
+                        if (!sleepOrStop(action.seconds * 1000L)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
                         lastResult = "waited ${action.seconds}s."
                     }
                 }
-                if (handedOverStep) {
-                    if (!awaitScreenControl(target)) return finish(Outcome.Stopped(stopReason.get() ?: "stopped"), steps, runId, lastScreen, traceDir, log, model.label)
-                    watch.reset()
-                    loopNote = null
-                    lastResult = HANDED_OVER_RESULT
-                    handoverNoted = true
-                    log += "step $steps: the user took control; waiting for a fresh look"
-                    trace(traceDir, steps, parsed.thought, reply, lastResult.orEmpty(), lastScreen)
-                    step(runId, steps, actionWord(action), "handed_over", thoughtMs)
-                    continue
-                }
-                loopNote?.let { note -> lastResult = listOfNotNull(lastResult, note).joinToString(" ") }
                 trace(traceDir, steps, parsed.thought, reply, lastResult ?: "", lastScreen)
-                if (action !is HandsAction.TakeOver) step(runId, steps, actionWord(action), if (lastResult?.contains("rejected by the system") == true) "failed" else "ok", thoughtMs)
+                if (action !is HandsAction.TakeOver && action !is HandsAction.InputText) {
+                    step(runId, steps, actionWord(action), if (lastResult?.contains("rejected by the system") == true) "failed" else "ok", thoughtMs)
+                }
             }
             return finish(Outcome.Infeasible("the step limit (${opts.maxSteps}) was reached before the task was done"), steps, runId, lastScreen, traceDir, log, model.label, end = "max_steps")
         } catch (manual: ManualStep) {
-            return finish(handoffOutcome(manual.instruction), steps, runId, lastScreen, traceDir, log, model?.label)
-        } catch (failure: HandsDisplayInputFailure) {
-            AppLogger.warning(TAG, "Background input stopped: ${failure.reason.name}")
-            return finish(handoffOutcome(context.getString(R.string.nm_hands_background_input_rejected)),
-                steps, runId, lastScreen, traceDir, log, model?.label)
-        } catch (_: BackgroundHandsDisplay.NeedsUser) {
-            return finish(handoffOutcome(null), steps, runId, lastScreen, traceDir, log, model?.label)
+            progress(HandsRunProgress.Phase.WAITING_USER)
+            return finish(
+                Outcome.NeedsUser(manual.instruction),
+                steps, runId, lastScreen, traceDir, log, model?.label,
+            )
         } catch (s: RunStopped) {
             return finish(Outcome.Stopped(s.message ?: "stopped"), steps, runId, lastScreen, traceDir, log, model?.label)
         } catch (t: Throwable) {
@@ -1651,22 +733,11 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     // This is a shared sandbox worker; the next task must not inherit our interrupt.
                     if (stop.get()) Thread.interrupted()
                 }
-                tapListener?.let { a11ySvc?.removeEventListener(it) }
-                frameForwardJob?.cancel()
-                capsule.setPipInput(null)
-                capsule.setPreviewFlow(null)
-                Hands.setLiveFrames(null)
-                displayTarget?.release()
-                accessMonitor?.cancel()
-                if (listening) runCatching { context.unregisterReceiver(screenOff) }
                 runModelJob.cancel()
                 inFlightDecision.get()?.cancel()
-                if (::display.isInitialized) runCatching { display.close() }.onFailure { AppLogger.warning(TAG, "closing background display: ${it.message}") }
                 capsule.hide()
                 SessionActivityTracker.setCameraSuppressActive(false)
-                if (!background && displayTarget?.isVirtual != true) {
-                    capsule.bringAppToFront(opts.sessionId)
-                }
+                capsule.bringAppToFront(opts.sessionId)
                 Hands.setActive(false)
             } finally {
                 progressToken?.let { HandsRunProgress.finish(it, progressEnd, progressStep.get()) }
@@ -1698,7 +769,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
             try {
                 val json = JSONObject()
                     .put("outcome", word)
-                    .put("mode", if (background) "background" else "foreground")
+                    .put("mode", "foreground")
                     .put("steps", steps)
                 memoryTitle?.takeIf { it.isNotBlank() }?.let { json.put("title", it.take(120)) }
                 memoryTask.trim().takeIf { it.isNotEmpty() }?.let { json.put("task", it.take(240)) }
@@ -1765,38 +836,14 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     // ── the user's turn ────────────────────────────────────────────────────
 
-    /** A successful Continue only resumes automation after the same task is back on its display. */
+    /** Shows the take-over card and waits for Continue; false when Stop was tapped or nobody came. */
     internal fun takeOver(
-        target: HandsDisplayTarget,
         reason: String,
         awaitUser: (String) -> Boolean = ::waitForUser,
     ): Boolean {
         ensureRunning()
-        target.control?.handBack()
-        if (target.isVirtual) capsule.setPipInput(null)
-        var moved = false
-        val continued = try {
-            check(target.onTakeoverStart()) { context.getString(R.string.nm_hands_takeover_move_failed) }
-            moved = true
-            ensureRunning()
-            awaitUser(reason)
-        } finally {
-            // Stop interrupts the worker, but moving the user's app back is still required cleanup.
-            val interrupted = Thread.interrupted()
-            try {
-                target.control?.handBack()
-                if (moved) {
-                    // 挪回虚拟屏后画面会重画一遍，之后的第一帧才是这块屏现在的样子。
-                    if (target.isVirtual) guardFramesFromNow()
-                    check(target.onTakeoverEnd()) { context.getString(R.string.nm_hands_takeover_restore_failed) }
-                }
-            } finally {
-                if (target.isVirtual) capsule.setPipInput(target.pipInput)
-                if (interrupted) Thread.currentThread().interrupt()
-            }
-        }
+        val continued = awaitUser(reason)
         ensureRunning()
-        awaitFreshFrame(target)
         return continued
     }
 
@@ -1814,35 +861,26 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         }
         if (!came) requestStop("nobody continued within ${TAKE_OVER_TIMEOUT_MS / 60_000} minutes")
         if (stop.get()) return false
-        val resumeDetail = lastStepSummary ?: memoryTitle ?: context.getString(R.string.nm_hands_status_working)
+        val resumeDetail = lastStepSummary ?: memoryTitle ?: context.getString(R.string.nm_hands_looking)
         progress(HandsRunProgress.Phase.LOOKING, summary = resumeDetail)
         capsule.working(progressStep.get(), resumeDetail)
         if (!sleepOrStop(600)) return false
         return true
     }
 
-    /** A manual step consumes the old coordinates; only a new observation may choose another action. */
+    private fun resumeAfterApproval() {
+        val detail = lastStepSummary ?: memoryTitle ?: context.getString(R.string.nm_hands_status_working)
+        if (HandsRunProgress.state.value?.phase == HandsRunProgress.Phase.WAITING_APPROVAL) {
+            progress(HandsRunProgress.Phase.ACTING, summary = detail)
+        }
+        capsule.working(progressStep.get(), detail)
+    }
+
     internal data class TapGate(
         val denied: String? = null,
         val notice: String? = null,
         val shown: String = "",
-        val reobserve: Boolean = false,
     )
-
-    internal fun manualPayment(
-        target: HandsDisplayTarget,
-        shown: String,
-        awaitUser: (String) -> Boolean = ::waitForUser,
-    ): TapGate {
-        val continued = takeOver(target, context.getString(R.string.nm_hands_payment_takeover), awaitUser)
-        return if (continued) {
-            TapGate(
-                shown = shown,
-                reobserve = true,
-                notice = "the user continued after handling the payment step on the main screen; no tap was replayed. Read the new screen to verify the result.",
-            )
-        } else TapGate(denied = "payment cancelled by user", shown = shown)
-    }
 
     /**
      * The approval for a tap whose label says pay, send, post or delete. The person is in the
@@ -1850,12 +888,12 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
      * chat and the notification show the same request. Money needs the screen lock, which only
      * the card can ask for: the capsule then offers Open.
      */
-    private fun approveTap(
+    internal fun approveTap(
         svc: MinisAccessibilityService,
         sessionId: String?,
         targetLabel: String,
         onScreen: String?,
-        target: HandsDisplayTarget? = null,
+        target: HandsDisplayTarget,
         action: String = "tap",
         x: Int = 0,
         y: Int = 0,
@@ -1863,22 +901,16 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         val classified = TapWords.classify(targetLabel, onScreen)
         val shown = if (!onScreen.isNullOrBlank() && TapWords.classify(onScreen) == classified) onScreen
         else TapWords.shown(targetLabel, onScreen)
-        val pkg = target?.foregroundPackage(svc) ?: foregroundPackage(svc)
+        val pkg = target.foregroundPackage(svc) ?: foregroundPackage(svc)
         if (TapWords.blocksTap(SafetyLevels.level.value, pkg, context.packageName, onScreen)) {
             return TapGate(denied = SafetyLevels.NEEDS_PERMISSION, shown = shown)
         }
-        if (classified == null && background) return TapGate(shown = shown)
         val cls = classified ?: RiskClass.SAFE
         val appLabel = HandsApps.labelOf(context, pkg)
         val short = shown.take(40)
         val reason = if (cls == RiskClass.SAFE) "taps “$short”" else TapWords.reason(cls, short, appLabel)
         val assessment = RiskAssessment(cls, reason, appLabel?.let { "app:$it" })
         val decidable = cls != RiskClass.MONEY
-        // Money on virtual screen requires user takeover on physical screen
-        if (!background && target?.isVirtual == true && !decidable) {
-            capsule.working(0, context.getString(com.openminis.app.R.string.nm_hands_approval_title))
-            return manualPayment(target, shown)
-        }
 
         val outcome = runBlocking(approvalContext) {
             RiskGate.check(
@@ -1889,7 +921,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 pageUrl = appLabel,
                 elementText = short,
                 canonicalAction = listOf(
-                    action, pkg.orEmpty(), x.toString(), y.toString(), target, onScreen.orEmpty(),
+                    action, pkg.orEmpty(), x.toString(), y.toString(), targetLabel, onScreen.orEmpty(),
                 ).joinToString("\u0000"),
                 onQuestion = {
                     progress(HandsRunProgress.Phase.WAITING_APPROVAL)
@@ -1897,24 +929,17 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 },
             )
         }
-        if (background) {
-            // The user may have opened nanoMuse to answer; put the operated app back in front.
-            restoreAfterApproval(svc, pkg)
-        } else {
-            ensureRunning()
-            // The user may have opened nanoMuse to answer; put the operated app back in front on physical screen.
-            if (target?.isVirtual != true) {
-                val (nowPkg, _) = svc.foregroundPackage()
-                if (nowPkg == context.packageName && pkg != null && pkg != context.packageName) {
-                    HandsApps.launchable(context).firstOrNull { it.packageName == pkg }?.let {
-                        ensureRunning()
-                        HandsApps.open(context, it)
-                    }
-                    if (!sleepOrStop(OPEN_APP_SETTLE_MS)) return TapGate(denied = "stopped", shown = shown)
-                }
+        ensureRunning()
+        // The user may have opened nanoMuse to answer; put the operated app back in front on physical screen.
+        val (nowPkg, _) = svc.foregroundPackage()
+        if (nowPkg == context.packageName && pkg != null && pkg != context.packageName) {
+            HandsApps.launchable(context).firstOrNull { it.packageName == pkg }?.let {
+                ensureRunning()
+                HandsApps.open(context, it)
             }
+            if (!sleepOrStop(OPEN_APP_SETTLE_MS)) return TapGate(denied = "stopped", shown = shown)
         }
-        capsule.working(progressStep.get(), lastStepSummary ?: memoryTitle ?: context.getString(R.string.nm_hands_status_working))
+        resumeAfterApproval()
         return when (outcome) {
             is GateOutcome.Allowed -> TapGate(notice = outcome.notice, shown = shown)
             is GateOutcome.Denied -> TapGate(denied = outcome.message, shown = shown)
@@ -1926,15 +951,16 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
      * when the field's hint says so, it takes the outbound card a tap on “Send” would. Enter in
      * a search box, a form or a terminal is an ordinary key.
      */
-    private fun approveEnter(svc: MinisAccessibilityService, sessionId: String?, target: HandsDisplayTarget? = null): TapGate {
-        val node = focusedField(svc, target)
+    internal fun approveEnter(
+        svc: MinisAccessibilityService,
+        sessionId: String?,
+        target: HandsDisplayTarget,
+        node: AccessibilityNodeInfo?,
+    ): TapGate {
         val hint = listOfNotNull(node?.hintText?.toString(), node?.contentDescription?.toString()).joinToString(" ")
-        val pkg = if (target != null) target.foregroundPackage(svc) ?: node?.packageName?.toString()
-        else node?.packageName?.toString() ?: svc.foregroundPackage().first
-        if (target?.isVirtual == true && node == null) {
-            return TapGate(denied = "cannot identify the focused field on the virtual screen; Enter was not pressed", shown = "Enter")
-        }
-        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(pkg, context.packageName)) {
+        val foreground = target.foregroundPackage(svc)
+        val pkg = node?.packageName?.toString() ?: foreground
+        if (SafetyLevels.autoApprovesLocal && protectedInput(pkg, foreground)) {
             return TapGate(denied = SafetyLevels.NEEDS_PERMISSION, shown = "Enter")
         }
         val sends = TapWords.entersSend(pkg, hint)
@@ -1951,6 +977,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 GuardKind.SCREEN,
                 assessment,
                 preview = if (sends) "Enter → send" else "Enter",
+                canonicalAction = if (sends) "enter-send\u0000${pkg.orEmpty()}\u0000$hint" else null,
                 pageUrl = appLabel,
                 elementText = context.getString(com.openminis.app.R.string.nm_hands_fx_enter),
                 onQuestion = {
@@ -1960,96 +987,25 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
             )
         }
         ensureRunning()
-        if (target?.isVirtual != true) {
-            val (nowPkg, _) = svc.foregroundPackage()
-            if (nowPkg == context.packageName && pkg != null && pkg != context.packageName) {
-                HandsApps.launchable(context).firstOrNull { it.packageName == pkg }?.let {
-                    ensureRunning()
-                    HandsApps.open(context, it)
-                }
-                if (!sleepOrStop(OPEN_APP_SETTLE_MS)) return TapGate(denied = "stopped", shown = "Enter")
+        val (nowPkg, _) = svc.foregroundPackage()
+        if (nowPkg == context.packageName && pkg != null && pkg != context.packageName) {
+            HandsApps.launchable(context).firstOrNull { it.packageName == pkg }?.let {
+                ensureRunning()
+                HandsApps.open(context, it)
             }
+            if (!sleepOrStop(OPEN_APP_SETTLE_MS)) return TapGate(denied = "stopped", shown = "Enter")
         }
-        capsule.working(0, context.getString(com.openminis.app.R.string.nm_hands_looking))
+        resumeAfterApproval()
         return when (outcome) {
             is GateOutcome.Allowed -> TapGate(notice = outcome.notice, shown = "Enter")
             is GateOutcome.Denied -> TapGate(denied = outcome.message, shown = "Enter")
-        }
-    }
-
-    private fun approveEnter(svc: MinisAccessibilityService, sessionId: String?, node: AccessibilityNodeInfo?): TapGate {
-        if (node == null) return if (SafetyLevels.level.value == SafetyLevel.LEGACY_UNATTENDED) {
-            TapGate(denied = SafetyLevels.NEEDS_PERMISSION)
-        } else TapGate()
-        val hint = listOfNotNull(node.hintText?.toString(), node.contentDescription?.toString()).joinToString(" ")
-        val pkg = foregroundPackage(svc)
-        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(pkg, context.packageName)) {
-            return TapGate(denied = SafetyLevels.NEEDS_PERMISSION, shown = "Enter")
-        }
-        if (!TapWords.entersSend(pkg, hint)) return TapGate()
-        val appLabel = HandsApps.labelOf(context, pkg)
-        val where = appLabel ?: context.getString(com.openminis.app.R.string.nm_hands_this_phone)
-        val assessment = RiskAssessment(RiskClass.OUTBOUND, "presses Enter in a message field, which sends it ($where)", appLabel?.let { "app:$it" })
-        val outcome = runBlocking(approvalContext) {
-            RiskGate.check(
-                sessionId ?: "hands",
-                GuardKind.SCREEN,
-                assessment,
-                preview = "Enter → send",
-                pageUrl = appLabel,
-                elementText = context.getString(com.openminis.app.R.string.nm_hands_fx_enter),
-                canonicalAction = "enter-send\u0000${pkg.orEmpty()}\u0000$hint",
-                onQuestion = {
-                    progress(HandsRunProgress.Phase.WAITING_APPROVAL)
-                    capsule.approval(context.getString(com.openminis.app.R.string.nm_hands_approval_here, context.getString(com.openminis.app.R.string.nm_hands_fx_enter)), decidable = true)
-                },
-            )
-        }
-        restoreAfterApproval(svc, pkg)
-        capsule.working(progressStep.get(), lastStepSummary ?: memoryTitle ?: context.getString(R.string.nm_hands_status_working))
-        return when (outcome) {
-            is GateOutcome.Allowed -> TapGate(notice = outcome.notice, shown = "Enter")
-            is GateOutcome.Denied -> TapGate(denied = outcome.message, shown = "Enter")
-        }
-    }
-
-    private fun restoreAfterApproval(svc: MinisAccessibilityService, pkg: String?) {
-        checkRunning()
-        if (!background && pkg != null && pkg != context.packageName && svc.foregroundPackage().first == context.packageName) {
-            HandsApps.launchable(context).firstOrNull { it.packageName == pkg }?.let { HandsApps.open(context, it) }
-            Thread.sleep(OPEN_APP_SETTLE_MS)
         }
     }
 
     // ── the hand ───────────────────────────────────────────────────────────
 
-    private fun tapAction(svc: MinisAccessibilityService, action: HandsAction, px: Int, py: Int, approvedPackage: String?, approvedWords: String?): Boolean {
-        fun tapTarget(durationMs: Long): Boolean {
-            if (SafetyLevels.autoApprovesLocal && foregroundPackage(svc) != approvedPackage) return false
-            if ((background || SafetyLevels.autoApprovesLocal) && ScreenWords.at(roots(svc), px, py) != approvedWords) return false
-            return tap(svc, px, py, durationMs)
-        }
-        fun perform(): Boolean = when (action) {
-            is HandsAction.LongPress -> {
-                capsule.stage?.hold(LONG_PRESS_MS)
-                tapTarget(LONG_PRESS_MS)
-            }
-            is HandsAction.DoubleTap -> {
-                val first = tapTarget(50)
-                capsule.stage?.ripple(px, py)
-                Thread.sleep(90)
-                first && tapTarget(50)
-            }
-            else -> tapTarget(60)
-        }
-        // The foreground path aims through HandsCapsule.withGesture at its call site; this is
-        // only reached for a background run.
-        return perform()
-    }
-
     private fun tap(svc: MinisAccessibilityService, x: Int, y: Int, durationMs: Long): Boolean {
         checkRunning()
-        if (background) return display.tap(x, y, durationMs)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()); lineTo(x + 0.5f, y + 0.5f) }
         return HandsGestureDispatcher.dispatch(svc, path, durationMs, isStopped = { stop.get() }, canDispatch = capsule::canDispatchGesture)
     }
@@ -2061,13 +1017,9 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     /** A swipe with its picture: the ring waits [AIM_MS] at the start, then travels with the finger. */
     private fun sweep(svc: MinisAccessibilityService, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long, label: String): Boolean {
-        if (background) {
-            checkRunning()
-            return display.swipe(x1, y1, x2, y2, durationMs)
-        }
         if (stop.get()) return false
         return capsule.withGesture(x1, y1, x2, y2) {
-            capsule.stage?.sweep(x1, y1, x2, y2, AIM_MS, durationMs, label)
+            capsule.stage.sweep(x1, y1, x2, y2, AIM_MS, durationMs, label)
             sleepOrStop(AIM_MS) && swipe(svc, x1, y1, x2, y2, durationMs)
         }
     }
@@ -2102,247 +1054,131 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
     private fun focusedField(svc: MinisAccessibilityService, target: HandsDisplayTarget? = null): AccessibilityNodeInfo? {
         val displayId = target?.displayId ?: Display.DEFAULT_DISPLAY
         val roots = ScreenWords.rootsOn(svc, displayId)
-        return roots.firstNotNullOfOrNull { root -> runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() }
+        roots.firstNotNullOfOrNull { root -> runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() }?.let { return it }
+        // 部分嵌入式视图只通过服务返回焦点。系统查询跨屏，必须核对所属窗口。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.window?.displayId == displayId }
+        }.getOrNull()
     }
 
-    /** Types into the field with the cursor; [HANDOFF] when that field is a secret. */
+    private fun awaitFocusedField(svc: MinisAccessibilityService, target: HandsDisplayTarget?): AccessibilityNodeInfo? {
+        repeat(6) { attempt ->
+            ensureRunning()
+            if (attempt > 0) Thread.sleep(60L)
+            focusedField(svc, target)?.let { return it }
+        }
+        return null
+    }
+
+    private fun protectedInput(pkg: String?, foreground: String?): Boolean =
+        TapWords.isProtectedInputSurface(pkg ?: foreground, context.packageName) ||
+            (foreground != null && foreground != pkg && TapWords.isProtectedInputSurface(foreground, context.packageName))
+
+    internal data class TextEntry(val feedback: String, val confirmed: Boolean = false)
+
+    /** 返回 null 表示应让用户接手敏感字段。 */
     internal fun typeText(
         svc: MinisAccessibilityService,
         action: HandsAction.InputText,
         target: HandsDisplayTarget? = null,
-        askImeConsent: () -> Boolean = { promptForImeConsent() },
-    ): String = typeText(svc, action, target, target?.control?.version, askImeConsent)
-
-    internal fun typeText(
-        svc: MinisAccessibilityService,
-        action: HandsAction.InputText,
-        target: HandsDisplayTarget?,
-        controlVersion: Long?,
-        askImeConsent: () -> Boolean = { promptForImeConsent() },
-    ): String {
+    ): TextEntry? {
         ensureRunning()
-        val allowUserProvided = !background && SafetyLevels.autoApprovesLocal &&
+        val allowUserProvided = SafetyLevels.autoApprovesLocal &&
             approvalContext[LocalApprovalScope]?.explicitlyProvided(action.text) == true
-        val node = focusedField(svc, target)
-        val nodeIsSecret = node != null && secretField(node)
-        val looksSecret = TapWords.looksSecret(action.field) || nodeIsSecret
-        if (looksSecret && (!allowUserProvided ||
-                TapWords.looksPaymentSecret(action.field) ||
-                (node != null && paymentSecretField(node)))
-        ) return HANDOFF
-        fun typedResult(desc: String): String {
-            if (looksSecret) lastTypedUserCredential = true
-            return desc
+        val foreground = target?.foregroundPackage(svc)
+        val node = awaitFocusedField(svc, target)
+        val looksSecret = TapWords.looksSecret(action.field) || (node != null && secretField(node))
+        if ((looksSecret && !allowUserProvided) || TapWords.looksPaymentSecret(action.field) ||
+            (node != null && paymentSecretField(node))
+        ) return null
+        if (node == null) {
+            AppLogger.info(TAG, "Text input skipped (no focused field)")
+            return TextEntry("no text field has the cursor; tap the field first, then type in the next turn.")
         }
-
-        // 1. On the main screen, try ADB Keyboard directly if available (Open-AutoGLM pattern:
-        // triggers TextWatcher & commitText, restores on finally). The background display has its
-        // own consent-gated attempt below, because switching the global IME affects the main screen.
-        if (target?.isVirtual != true && AdbKeyboardHelper.isAvailable(context)) {
-            val typed = attemptInput { AdbKeyboardHelper.typeText(action.text) }
-            if (typed) return typedResult("typed “${action.text.take(60)}” into the field.")
-            AppLogger.warning(TAG, "ADBKeyBoard typing failed, falling back to setNodeText")
-        }
-
-        if (target?.isVirtual == true) {
-            if (isControlChanged(target, controlVersion)) return HANDED_OVER
-            val roots = ScreenWords.rootsOn(svc, target.displayId)
-            if (roots.isEmpty()) {
-                return "cannot read screen nodes on virtual display; tap the field first or take over if manual input is needed."
-            }
-            if (node == null) {
-                return "no text field has the cursor on virtual display; tap the field first, then type in the next turn."
-            }
-
-            // A display that holds its own focus (Android 14+) can take the keyboard, which is a
-            // stronger input path than ACTION_SET_TEXT. Switching the IME is global, so ask once
-            // per task outside HandsControl.automatic; re-verify control once the user answers.
-            var tryIme = false
-            if (AdbKeyboardHelper.isAvailable(context) &&
-                AdbKeyboardHelper.virtualScreenImeSupported() &&
-                imeConsent != false
-            ) {
-                val neededConsent = imeConsent == null
-                val allowed = imeConsent ?: askImeConsent()
-                ensureRunning()
-                imeConsent = allowed
-                if (neededConsent && target.control != null) {
-                    if (!awaitScreenControl(target)) {
-                        ensureRunning()
-                        return HANDED_OVER
-                    }
-                    if (isControlChanged(target, controlVersion)) return HANDED_OVER
-                }
-                tryIme = allowed
-            }
-
-            var clipSet = false
-            val typed = try {
-                runAutomatic(target) {
-                    if (controlVersion != null && target.control != null && target.control?.version != controlVersion) {
-                        return@runAutomatic HANDED_OVER
-                    }
-                    if (tryIme) {
-                        // The person may have taken a while to answer; never type into a field that
-                        // lost focus, or into a password field that gained it, while waiting.
-                        val live = focusedField(svc, target)
-                        if (live == null) {
-                            return@runAutomatic "no text field has the cursor on virtual display; tap the field first, then type in the next turn."
-                        }
-                        val liveHint = listOfNotNull(live.hintText?.toString(), live.contentDescription?.toString()).joinToString(" ")
-                        if ((live.isPassword || (liveHint.isNotBlank() && TapWords.looksSecret(liveHint))) &&
-                            (!allowUserProvided || paymentSecretField(live))
-                        ) {
-                            return@runAutomatic HANDOFF
-                        }
-                        if (attemptInput { AdbKeyboardHelper.typeText(action.text, settleMs = VIRTUAL_IME_SETTLE_MS) }) {
-                            val confirmed = awaitText(live, action.text)
-                            if (confirmed) {
-                                imeFailures = 0
-                            } else {
-                                imeFailures++
-                                if (imeFailures >= IME_FAILURE_LIMIT) imeConsent = false
-                            }
-                            return@runAutomatic typedResult(confirmedInput(confirmed, action.text))
-                        }
-                        imeFailures++
-                        if (imeFailures >= IME_FAILURE_LIMIT) imeConsent = false
-                        AppLogger.warning(TAG, "ADBKeyBoard typing failed on the virtual display, falling back to accessibility")
-                        if (target.control != null && target.control?.current != HandsControl.State.Automatic) {
-                            return@runAutomatic HANDED_OVER
-                        }
-                    }
-
-                    // When the keyboard is unavailable, declined or failed on a virtual display, avoid
-                    // showing a soft keyboard (IME) on the main screen:
-                    // a. First try direct accessibility ACTION_SET_TEXT if node is editable (sets text without IME)
-                    if (attemptInput { svc.setNodeText(node, action.text) }) {
-                        return@runAutomatic typedResult(confirmedInput(node, action.text))
-                    }
-                    if (target.control != null && target.control?.current != HandsControl.State.Automatic) {
-                        return@runAutomatic HANDED_OVER
-                    }
-
-                    // b. Try clipboard injection via INanoMuseShell (overlay suppressed, sensitive marked)
-                    ensureRunning()
-                    clipSet = target.setClipText(action.text)
-                    if (clipSet) {
-                        ensureRunning()
-                        val before = node.text?.toString().orEmpty()
-                        if (before.isNotEmpty()) {
-                            val range = Bundle().apply {
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, before.length)
-                            }
-                            val selected = attemptInput { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, range) }
-                            if (!selected && !attemptInput { target.injectCtrlKey(KeyEvent.KEYCODE_A) }) {
-                                return@runAutomatic "the existing text could not be selected; no paste was attempted."
-                            }
-                        }
-                        val pasted = if (attemptInput { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }) {
-                            true
-                        } else {
-                            attemptInput { target.injectCtrlKey(KeyEvent.KEYCODE_A) } &&
-                                attemptInput { target.injectCtrlKey(KeyEvent.KEYCODE_V) }
-                        }
-                        if (pasted) {
-                            // Paste is asynchronous. Keep our clipboard until the app reads it, and
-                            // never inject again when an accepted paste has an uncertain outcome.
-                            return@runAutomatic typedResult(confirmedInput(node, action.text))
-                        }
-                        return@runAutomatic "the virtual screen rejected the paste; no additional text was injected."
-                    }
-                    // If setClipText was rejected because control is no longer Automatic, do not fall back.
-                    if (target.control != null && target.control?.current != HandsControl.State.Automatic) {
-                        return@runAutomatic HANDED_OVER
-                    }
-
-                    // c. Direct shell text injection to the virtual display
-                    if (attemptInput { target.injectText(action.text) }) {
-                        return@runAutomatic typedResult(confirmedInput(node, action.text))
-                    }
-
-                    "text injection did not confirm success on the virtual display; inspect the next screen before attempting more input."
-                }
-            } finally {
-                if (clipSet) target.restoreClip()
-            }
-            return typed ?: HANDED_OVER
-        }
-
-        if (node == null) return "no text field has the cursor; tap the field first, then type in the next turn."
-        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(node.packageName?.toString(), context.packageName)) {
+        val pkg = node.packageName?.toString()
+        if (SafetyLevels.autoApprovesLocal && protectedInput(pkg, foreground)) {
             throw ManualStep(SafetyLevels.NEEDS_PERMISSION)
         }
-        if (SafetyLevels.autoApprovesLocal && focusedField(svc, target) != node) {
-            return "the focused field changed; look at the screen again before typing."
+        val changed = TextEntry("the focused field changed; look at the screen again before typing.")
+        var lostFocus = false
+        fun stillFocused(): Boolean {
+            if (lostFocus) return false
+            val current = awaitFocusedField(svc, target)
+            val app = target?.foregroundPackage(svc)
+            lostFocus = current == null || current != node || current.packageName?.toString() != pkg ||
+                (foreground != null && app != null && foreground != app) ||
+                (SafetyLevels.autoApprovesLocal && protectedInput(pkg, app)) ||
+                (!looksSecret && secretField(current)) || paymentSecretField(current)
+            if (lostFocus) AppLogger.info(TAG, "Text input stopped (focused field changed)")
+            ensureRunning()
+            return !lostFocus
+        }
+        if (!stillFocused()) return changed
+        val initial = if (looksSecret) null else node.text?.toString()
+        fun readBack(): InputResult {
+            // 已获准的登录凭据只保留输入框身份，不回读或记录密码内容。
+            if (looksSecret) return if (stillFocused()) InputResult.MASKED else InputResult.UNVERIFIED
+            return verifyText(node, initial, action.text, ::stillFocused)
+        }
+        fun report(method: String, result: InputResult): TextEntry {
+            ensureRunning()
+            AppLogger.info(TAG, "Text input via $method ($result)")
+            if (result == InputResult.CONFIRMED) return TextEntry("Text entered via $method.", confirmed = true)
+            if (result == InputResult.MASKED) credentialField = node
+            return TextEntry("Input via $method is unverified. Check the next screen before continuing. Do not repeat or submit it blindly.")
         }
 
-        // 2. Standard Accessibility ACTION_SET_TEXT
-        val ok = attemptInput { svc.setNodeText(node, action.text) }
-        if (ok) return typedResult("typed “${action.text.take(60)}” into the field.")
-
-        // 3. Fallback: clipboard paste
-        val pasted = pasteViaClipboard(node, action.text)
-        if (pasted) return typedResult("typed “${action.text.take(60)}” into the field.")
-
-        return "the field did not accept text (ACTION_SET_TEXT failed); tap it and try again."
-    }
-
-    /**
-     * Asks once per task before the hands switch the phone's keyboard to type on the background
-     * screen. Waits until the person answers; Stop withdraws the request. Only an allow is a yes.
-     */
-    private fun promptForImeConsent(): Boolean {
-        ensureRunning()
-        val request = RiskRequest(
-            sessionId = gateSession ?: "hands",
-            kind = GuardKind.IME,
-            assessment = RiskAssessment(RiskClass.SAFE, "switch the keyboard temporarily for text input"),
-            preview = context.getString(R.string.nm_hands_ime_action),
-            timeoutMs = 0,
-        )
-        capsule.approval(context.getString(R.string.nm_hands_ime_ask), decidable = true)
-        val decision = try {
-            runBlocking { RiskGate.ask(request) }
-        } catch (t: Throwable) {
-            // An interrupted runBlocking can leave the request queued; without a timeout it
-            // would otherwise live on as a card nobody asked for.
-            RiskGate.withdraw(request.id)
-            throw t
+        ShizukuManager.refresh()
+        val adb = if (AdbKeyboardHelper.isAvailable(context)) {
+            AdbKeyboardHelper.typeText(action.text, pkg ?: foreground, ::stillFocused, ::readBack)
+        } else {
+            AppLogger.info(TAG, "ADB Keyboard skipped (${if (AdbKeyboardHelper.isPrivilegedReady()) "not installed" else "Shizuku unavailable"})")
+            InputResult.NOT_SENT
         }
         ensureRunning()
-        capsule.working(0, context.getString(R.string.nm_hands_looking))
-        return decision == RiskDecision.ALLOW_ONCE ||
-            decision == RiskDecision.ALLOW_SESSION ||
-            decision == RiskDecision.ALLOW_ALWAYS
+        if (adb != InputResult.NOT_SENT && adb != InputResult.UNCHANGED) return report("ADB Keyboard", adb)
+        if (!stillFocused()) return changed
+        // 仅允许对确认仍为空或未变化的原输入框做整框替换，不能追加粘贴。
+        if (adb == InputResult.UNCHANGED) {
+            val latest = refreshedText(node)
+            if (latest == action.text) return report("ADB Keyboard", InputResult.CONFIRMED)
+            if (latest == null || (latest.isNotEmpty() && latest != initial)) return report("ADB Keyboard", InputResult.UNVERIFIED)
+            AppLogger.info(TAG, "ADB Keyboard left the field unchanged, trying ACTION_SET_TEXT")
+        }
+        if (attemptInput { svc.setNodeText(node, action.text) }) return report("ACTION_SET_TEXT", readBack())
+        if (adb == InputResult.UNCHANGED) return report("ADB Keyboard", adb)
+        if (!stillFocused()) return changed
+        if (pasteViaClipboard(node, action.text, ::stillFocused)) return report("clipboard", readBack())
+        AppLogger.warning(TAG, "Text input failed (accessibility and clipboard rejected)")
+        return TextEntry("the field did not accept text (ACTION_SET_TEXT failed); tap it and try again.")
     }
 
-    private fun confirmedInput(node: AccessibilityNodeInfo, text: String): String =
-        confirmedInput(awaitText(node, text), text)
+    private fun refreshedText(node: AccessibilityNodeInfo): String? = runCatching {
+        if (!node.refresh() || secretField(node) || paymentSecretField(node)) null
+        else if (node.isShowingHintText) "" else node.text?.toString()
+    }.getOrNull()
 
-    private fun confirmedInput(confirmed: Boolean, text: String): String =
-        if (confirmed) "typed “${text.take(60)}” into the field."
-        else "text input was accepted, but the field did not confirm the requested text. No retry was sent; inspect the next screen before continuing."
-
-    internal fun awaitText(
+    private fun verifyText(
         node: AccessibilityNodeInfo,
+        initial: String?,
         expected: String,
-        attempts: Int = TEXT_CONFIRM_ATTEMPTS,
-        pause: () -> Unit = { Thread.sleep(TEXT_CONFIRM_POLL_MS) },
-    ): Boolean {
-        repeat(attempts) { index ->
-            ensureRunning()
-            val matches = runCatching { node.refresh() && node.text?.toString().orEmpty() == expected }.getOrDefault(false)
-            ensureRunning()
-            if (matches) return true
-            if (index + 1 < attempts) pause()
+        stillFocused: () -> Boolean,
+    ): InputResult {
+        var unchanged = false
+        var modified = false
+        repeat(9) { attempt ->
+            if (attempt > 0) Thread.sleep(80L)
+            if (!stillFocused()) return InputResult.UNVERIFIED
+            val actual = refreshedText(node)
+            if (actual == expected) return InputResult.CONFIRMED
+            unchanged = actual != null && (actual.isEmpty() || actual == initial)
+            if (actual != null && !unchanged) modified = true
         }
-        ensureRunning()
-        return false
+        return if (unchanged && !modified) InputResult.UNCHANGED else InputResult.UNVERIFIED
     }
 
-    private fun pasteViaClipboard(node: AccessibilityNodeInfo, text: String): Boolean {
+    private fun pasteViaClipboard(node: AccessibilityNodeInfo, text: String, stillFocused: () -> Boolean): Boolean {
         ensureRunning()
         return try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
@@ -2369,7 +1205,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                 if (!main.post(writeClip)) return false
                 val completed = latch.await(500, TimeUnit.MILLISECONDS)
                 ensureRunning()
-                completed && written.get() && attemptInput { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }
+                completed && written.get() && stillFocused() && attemptInput { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }
             } finally {
                 pending.set(false)
                 main.removeCallbacks(writeClip)
@@ -2384,69 +1220,31 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     internal fun pressEnter(
         svc: MinisAccessibilityService,
-        target: HandsDisplayTarget? = null,
-        controlVersion: Long? = target?.control?.version,
+        target: HandsDisplayTarget,
+        node: AccessibilityNodeInfo?,
     ): String {
         ensureRunning()
-        if (target?.isVirtual == true) {
-            if (isControlChanged(target, controlVersion)) return HANDED_OVER
-            return runAutomatic(target) {
-                if (controlVersion != null && target.control != null && target.control?.version != controlVersion) {
-                    return@runAutomatic HANDED_OVER
-                }
-                val ok = attemptInput { target.injectKey(KeyEvent.KEYCODE_ENTER) }
-                if (ok) return@runAutomatic "pressed Enter."
-                // Do not fall back to ACTION_IME_ENTER when control is no longer Automatic.
-                if (target.control != null && target.control?.current != HandsControl.State.Automatic) {
-                    return@runAutomatic HANDED_OVER
-                }
-                val node = focusedField(svc, target)
-                if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    if (attemptInput { node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }) {
-                        return@runAutomatic "pressed Enter."
-                    }
-                }
-                "failed to inject Enter key."
-            } ?: HANDED_OVER
-        }
-        val node = focusedField(svc, target) ?: return "no text field has the cursor, so there is nothing to submit; tap the search or send button instead."
-        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            attemptInput { node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }
-        } else false
-        return if (ok) "pressed Enter." else "Enter is not available for this field; tap the search or send button on the screen instead."
-    }
-
-    private fun backgroundFocusedField(svc: MinisAccessibilityService): AccessibilityNodeInfo? =
-        roots(svc).firstNotNullOfOrNull { root ->
-            runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()?.takeIf {
-                !background || (it.windowId == root.windowId && it.packageName == root.packageName)
-            }
-        }
-
-    /** Types into the field with the cursor on the background display; [HANDOFF] when that field is a secret. */
-    private fun backgroundTypeText(svc: MinisAccessibilityService, action: HandsAction.InputText): String {
-        if (TapWords.looksSecret(action.field)) return HANDOFF
-        val node = backgroundFocusedField(svc) ?: return "no text field has the cursor; tap the field first, then type in the next turn."
-        if (secretField(node)) return HANDOFF
-        if (SafetyLevels.autoApprovesLocal && TapWords.isProtectedInputSurface(node.packageName?.toString(), context.packageName)) {
-            throw ManualStep(SafetyLevels.NEEDS_PERMISSION)
-        }
-        checkRunning()
-        if (backgroundFocusedField(svc) != node) return "the focused field changed; look at the screen again before typing."
-        val ok = svc.setNodeText(node, action.text)
-        return if (ok) "typed “${action.text.take(60)}” into the field." else "the field did not accept text (ACTION_SET_TEXT failed); tap it and try again."
-    }
-
-    private fun pressEnter(node: AccessibilityNodeInfo?): String {
         if (node == null) return "no text field has the cursor, so there is nothing to submit; tap the search or send button instead."
+        if (focusedField(svc, target) != node) return "the focused field changed; look at the screen again before submitting."
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             attemptInput { node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }
         } else false
         return if (ok) "pressed Enter." else "Enter is not available for this field; tap the search or send button on the screen instead."
+    }
+
+    private fun isPasswordInput(inputType: Int): Boolean {
+        val kind = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return when (kind) {
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            else -> false
+        }
     }
 
     private fun secretField(node: AccessibilityNodeInfo): Boolean {
-        if (node.isPassword || BackgroundHandsDisplay.isPasswordInput(node.inputType)) return true
+        if (node.isPassword || isPasswordInput(node.inputType)) return true
         val hint = listOfNotNull(node.hintText?.toString(), node.contentDescription?.toString()).joinToString(" ")
         return hint.isNotBlank() && TapWords.looksSecret(hint)
     }
@@ -2458,61 +1256,8 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
 
     // ── the eyes ───────────────────────────────────────────────────────────
 
-    internal fun currentFrameGuardSince(): Long? = frameGuardSince
-
-    /** 记下启动时刻：之后的第一张画面必须是这之后渲染出来的。 */
-    internal fun guardFramesFromNow(sinceNanos: Long = System.nanoTime()) {
-        frameGuardSince = sinceNanos
-    }
-
-    /** 启动没成，没有新画面可等，撤掉保护。 */
-    private fun clearFrameGuard() {
-        frameGuardSince = null
-    }
-
-    /**
-     * 溢出检查因用户接管被跳过时，仅在 App 并未成功启动的情况下撤掉帧保护；
-     * 启动成功（START_OK / START_OK_UNMUTED）则保留保护，交回后继续等待启动后的新帧。
-     */
-    internal fun resolveFrameGuardAfterSkippedLaunchSpill(startResult: Int) {
-        if (startResult != ShellService.START_OK && startResult != ShellService.START_OK_UNMUTED) {
-            clearFrameGuard()
-        }
-    }
-
-    /**
-     * 启动或挪回之后等一次这次的第一帧（最多 [FrameFreshness.FRAME_WAIT_MS]）。
-     * 等不到就保持保护：之后的画面一律不给，直到新帧到达，由调用方的等待循环兜底。
-     */
-    internal fun awaitFreshFrame(
-        target: HandsDisplayTarget,
-        nowNanos: () -> Long = System::nanoTime,
-        sleep: (Long) -> Boolean = ::sleepOrStop,
-        timeoutMs: Long = FrameFreshness.FRAME_WAIT_MS,
-    ) {
-        if (!target.isVirtual) return
-        val since = frameGuardSince ?: return
-        val fresh = FrameFreshness.awaitNewFrame(
-            nowMs = { nowNanos() / 1_000_000L },
-            sleep = sleep,
-            frameAt = target::lastFrameAt,
-            since = since,
-            timeoutMs = timeoutMs,
-        )
-        if (fresh) frameGuardSince = null
-    }
-
     internal fun screenshot(svc: MinisAccessibilityService, target: HandsDisplayTarget): Bitmap? {
         if (stop.get()) return null
-        if (target.isVirtual) {
-            // 启动之后还没有新帧时宁可不给画面，也不给启动前的旧帧。
-            val since = frameGuardSince
-            if (since != null) {
-                if ((target.lastFrameAt() ?: since) <= since) return null
-                frameGuardSince = null
-            }
-            return target.captureScreenshot()
-        }
         capsule.hideForCapture()
         try {
             repeat(2) { attempt ->
@@ -2523,24 +1268,6 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
                     AppLogger.warning(TAG, "screenshot failed (${shot.errorCode}): ${shot.errorMessage}")
                 }
                 if (attempt == 0 && !sleepOrStop(400)) return null
-            }
-            return null
-        } finally {
-            capsule.restore()
-        }
-    }
-
-    private fun screenshot(svc: MinisAccessibilityService): Bitmap? {
-        if (background) return display.screenshot()
-        capsule.hideForCapture()
-        try {
-            repeat(2) { attempt ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val shot = svc.captureScreenshot(timeoutMs = 6_000)
-                    shot.bitmap?.let { return it }
-                    AppLogger.warning(TAG, "screenshot failed (${shot.errorCode}): ${shot.errorMessage}")
-                }
-                if (attempt == 0) Thread.sleep(400)
             }
             return null
         } finally {
@@ -2634,7 +1361,7 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
             val target = File(dir, "meta.json")
             val temporary = File.createTempFile("meta-", ".tmp", dir)
             try {
-                val json = JSONObject().put("mode", if (background) "background" else "foreground")
+                val json = JSONObject().put("mode", "foreground")
                 title?.trim()?.takeIf { it.isNotEmpty() }?.let { json.put("title", it.take(120)) }
                 task.trim().takeIf { it.isNotEmpty() }?.let { json.put("task", it.take(240)) }
                 appLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { json.put("app", it.take(80)) }
@@ -2676,28 +1403,15 @@ internal class HandsOperator(private val context: Context) : HandsStopTarget {
         private const val HISTORY_IMAGES = 1
         private const val MODEL_TIMEOUT_MS = 90_000L
         private const val MAX_FRAME_WAITS = 5
-        private const val TEXT_CONFIRM_ATTEMPTS = 16
-        private const val TEXT_CONFIRM_POLL_MS = 100L
-        /** Longer than the main screen: the keyboard has to bind on the background display. */
-        private const val VIRTUAL_IME_SETTLE_MS = 300L
-        /** Consecutive keyboard failures before this task stops trying it and asks no more. */
-        private const val IME_FAILURE_LIMIT = 2
         private const val TAKE_OVER_TIMEOUT_MS = 5 * 60_000L
         private const val MAX_RUN_MS = 30 * 60_000L
         private const val TAP_SETTLE_MS = 900L
         private const val SWIPE_SETTLE_MS = 1100L
         private const val OPEN_APP_SETTLE_MS = 1800L
-        /** Brief settle after user hand-back so the virtual display publishes the post-input frame. */
-        private const val HANDOVER_SETTLE_MS = 300L
         /** The ring shows this long before the finger lands, so the eye gets there first. */
         private const val AIM_MS = 260L
         private const val LONG_PRESS_MS = 900L
         private const val SWIPE_MS = 350L
         private const val SCROLL_MS = 400L
-        private const val HANDOFF = "\u0000handoff"
-        internal const val HANDED_OVER = "\u0000handed_over"
-        internal const val HANDED_OVER_RESULT = "the user took control; look at the screen again before acting."
-        internal const val HANDED_OVER_SPILL_SKIPPED_RESULT =
-            "the user took control; an earlier main-screen spill check could not run during takeover, so look at the screen again before acting."
     }
 }

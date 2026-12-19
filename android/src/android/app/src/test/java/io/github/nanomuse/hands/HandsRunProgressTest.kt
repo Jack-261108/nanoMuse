@@ -9,10 +9,10 @@ import org.junit.Test
 class HandsRunProgressTest {
     @Test
     fun aNewOwnerRejectsLateUpdatesFromThePreviousRun() {
-        val first = HandsRunProgress.begin("chat-a", "run-a", background = true, appLabel = "Maps")
+        val first = HandsRunProgress.begin("chat-a", "run-a", appLabel = "Maps")
         assertTrue(HandsRunProgress.update(first, HandsRunProgress.Phase.LOOKING, step = 1))
 
-        val second = HandsRunProgress.begin("chat-b", "run-b", background = true, appLabel = "Mail")
+        val second = HandsRunProgress.begin("chat-b", "run-b", appLabel = "Mail")
         assertFalse(HandsRunProgress.update(first, HandsRunProgress.Phase.ACTING, step = 9))
         assertEquals("run-b", HandsRunProgress.state.value?.runId)
         assertEquals(HandsRunProgress.Phase.STARTING, HandsRunProgress.state.value?.phase)
@@ -23,7 +23,7 @@ class HandsRunProgressTest {
 
     @Test
     fun terminalStateCannotBeReopenedByALateAction() {
-        val token = HandsRunProgress.begin("chat", "run", background = true, appLabel = null)
+        val token = HandsRunProgress.begin("chat", "run", appLabel = null)
         assertTrue(HandsRunProgress.update(
             token,
             HandsRunProgress.Phase.ACTING,

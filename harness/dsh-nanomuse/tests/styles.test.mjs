@@ -64,8 +64,9 @@ test('on Windows the top bars clear the caption buttons by the title bar area, o
   for (const l of [...uses, ...heightUses]) assert.ok(l.startsWith(`${scope} `), l)
   // a task's detail is a narrow column: it moves down rather than giving up the width, and the
   // Schedules title row clears the corner only while no detail takes it
-  assert.ok(heightUses.some((l) => l.includes('[data-detail-tab]')))
-  assert.ok(!uses.some((l) => l.includes('[data-detail-tab]')))
+  // 新建任务用标题，已有任务用标签页，两者共用一行，保持这行原来的高度。
+  assert.ok(heightUses.some((l) => l.includes('> aside > [class*="_detailTabsBar"] { margin-top: var(--nm-caption-height)')))
+  assert.ok(!uses.some((l) => l.includes('_detailTabsBar')))
   assert.ok(uses.some((l) => l.includes('task-manager-page"]:not(:has(> aside))')))
   // the harness's bars by its markers; a class name only by its stem (_pageHeading), never a full
   // hashed CSS module class

@@ -22,7 +22,7 @@ walk(ts.createSourceFile('upload.js', clearedFileUploadSource(uploadSource), ts.
 function setup() {
   const ids = new Set(), listeners = new Set()
   const cloud = { isClearedSession: id => ids.has(id), onChange: f => { listeners.add(f); return () => listeners.delete(f) } }
-  const ctx = { get: name => name === 'nanomuseCloud' ? cloud : undefined, sessions: { get: id => ({ id, header: {} }) } }
+  const ctx = { get: name => name === 'nanomuseCloud' ? cloud : undefined, sessions: { get: id => ({ id, header: {} }) }, remoteAccess: { allows: () => true } }
   const sandbox = vm.createContext({ AbortController, AbortSignal, Symbol, RemoteError: class extends Error { constructor(code, message) { super(message); this.code = code } }, hasApiSessionSubagentOwner: () => false })
   vm.runInContext(helpers.join('\n'), sandbox)
   const method = (name, owner = 'SessionController') => {
@@ -36,20 +36,51 @@ const denied = error => error.code === 'session/not-found'
 
 test('patch is idempotent and refuses changed pinned access seams', () => {
   assert.equal(clearedSessionAccessSource(patched), patched)
-  assert.throws(() => clearedSessionAccessSource(original.replace('return this.history.page(request, signal);', 'return unknownHistory(request);')), /seam changed/)
+  assert.throws(() => clearedSessionAccessSource(original.replace('return this.historyController.events(request, signal);', 'return unknownHistory(request);')), /seam changed/)
 })
-test('stale IDs cannot inspect, clone, read attachments, create, prompt or resume', async () => {
+test('stale IDs cannot read state, clone, read attachments, create, prompt or resume', async () => {
   const h = setup(); h.clear('gone')
-  const self = { ctx: h.ctx, commands: new Proxy({}, { get() { throw new Error('must not execute') } }) }
-  for (const name of ['create', 'selectModel', 'rename', 'fork', 'attachment', 'updateQueue', 'prompt']) assert.throws(() => h.method(name).call(self, { sessionId: 'gone' }, new AbortController().signal), denied, name)
-  assert.throws(() => h.method('inspect').call(self, 'gone'), denied)
-  for (const name of ['resolveAgent', 'ensureSession']) await assert.rejects(h.method(name, 'ApiSessionAgentController').call(self, 'gone'), denied)
-  assert.throws(() => h.method('inspect').call({ ctx: { get: () => undefined } }, 'old'), denied)
+  const self = { ctx: h.ctx, commands: new Proxy({}, { get() { throw new Error('must not execute') } }), stateController: {}, historyController: {} }
+  for (const name of ['create', 'selectModel', 'rename', 'attachment', 'updateQueue']) assert.throws(() => h.method(name).call(self, { sessionId: 'gone' }, new AbortController().signal), denied, name)
+  for (const name of ['fork', 'prompt']) await assert.rejects(h.method(name).call(self, { sessionId: 'gone' }, new AbortController().signal), denied, name)
+  for (const name of ['state', 'wait', 'projections']) assert.throws(() => h.method(name).call(self, { sessionId: 'gone' }, new AbortController().signal), denied, name)
+  const signal = new AbortController().signal
+  for (const request of [{ address: { kind: 'session', sessionId: 'gone' } }, { address: { kind: 'subagent', parentSessionId: 'gone', childSessionId: 'child' } }]) {
+    assert.throws(() => h.method('events').call(self, request, signal), denied)
+    await assert.rejects(h.method('follow').call(self, request, signal).next(), denied)
+    await assert.rejects(h.method('observeEvent').call(self, request, signal).next(), denied)
+    await assert.rejects(h.method('observeProjections').call(self, request, signal).next(), denied)
+  }
+  for (const name of ['resolveAgent', 'claim']) await assert.rejects(h.method(name, 'ApiSessionAgentController').call(self, 'gone'), denied)
+  assert.throws(() => h.method('state').call({ ctx: { get: () => undefined } }, { sessionId: 'old' }, signal), denied)
 })
+test('fork refuses a cleared source before reading its migration status and after a pending read', async () => {
+  for (const before of [true, false]) {
+    const h = setup()
+    let reads = 0
+    const persistence = { async stat() { reads++; h.clear('old'); return { formatStatus: 'migration-required' } } }
+    const ctx = { ...h.ctx, sessions: { get: () => undefined }, get: name => name === 'sessionPersistence' ? persistence : h.ctx.get(name) }
+    if (before) h.clear('old')
+    await assert.rejects(h.method('fork').call({ ctx }, { sessionId: 'old', allowMigration: false }), denied)
+    assert.equal(reads, before ? 0 : 1)
+  }
+})
+
+test('fork still reports migration for a visible source and can copy a current one', async () => {
+  const h = setup()
+  const request = { sessionId: 'visible', allowMigration: false }
+  const persistence = { stat: async () => ({ formatStatus: 'migration-required' }) }
+  const ctx = { ...h.ctx, sessions: { get: () => undefined }, get: name => name === 'sessionPersistence' ? persistence : h.ctx.get(name) }
+  const self = { ctx, commands: { fork: async () => 'copy' } }
+  await assert.rejects(h.method('fork').call(self, request), error => error.code === 'session/migration-required')
+  persistence.stat = async () => ({ formatStatus: 'current' })
+  assert.equal(await h.method('fork').call(self, request), 'copy')
+})
+
 test('in-flight history is rejected when its session or parent is cleared', async () => {
   for (const address of [{ kind: 'session', sessionId: 'gone' }, { kind: 'subagent', parentSessionId: 'gone', childSessionId: 'child' }]) {
     const h = setup(); let finish
-    const pending = h.method('page').call({ ctx: h.ctx, history: { page: () => new Promise(resolve => { finish = resolve }) } }, { address }, new AbortController().signal)
+    const pending = h.method('page').call({ ctx: h.ctx, historyController: { events: () => new Promise(resolve => { finish = resolve }) } }, { address }, new AbortController().signal)
     h.clear('gone'); finish({ records: ['old text'] })
     await assert.rejects(pending, denied)
   }
@@ -66,7 +97,7 @@ test('clearing during agent composition cannot start a late resume', async () =>
 })
 test('clear aborts a subscribed history stream and removes its listener', async () => {
   const h = setup(); let signal
-  const self = { ctx: h.ctx, history: { async *follow(_request, s) { signal = s; yield { type: 'snapshot' }; await new Promise(resolve => s.addEventListener('abort', resolve, { once: true })); if (!s.aborted) yield { text: 'old text' } } } }
+  const self = { ctx: h.ctx, webController: { async *follow(_request, s) { signal = s; yield { type: 'snapshot' }; await new Promise(resolve => s.addEventListener('abort', resolve, { once: true })); if (!s.aborted) yield { text: 'old text' } } } }
   const stream = h.method('follow').call(self, { address: { kind: 'session', sessionId: 'old' } }, new AbortController().signal)
   assert.equal((await stream.next()).value.type, 'snapshot')
   const pending = stream.next(); h.clear('old')
@@ -88,11 +119,11 @@ test('list, search and control keep unrelated sessions and omit cleared ones', a
 test('an explicit saved fork stays readable after clearing its source', async () => {
   const h = setup(); h.clear('parent')
   const header = { id: 'saved-copy', cwd: '.', parentSession: 'parent', isSeeded: true }
-  const self = { ctx: { ...h.ctx, sessions: { get: () => ({ header, inheritedEventCount: 1, snapshotEvents: () => ['saved copy'] }) } } }
-  const result = await h.method('inspect').call(self, 'saved-copy')
+  const self = { ctx: h.ctx, resolve: async () => ({ events: ['saved copy'] }) }
+  const result = await h.method('resolveObservedAgent', 'ApiSessionAgentController').call(self, { header })
   assert.deepEqual(result.events, ['saved copy'])
   header.origin = 'subagent'
-  assert.throws(() => h.method('inspect').call(self, 'saved-copy'), denied)
+  await assert.rejects(h.method('resolveObservedAgent', 'ApiSessionAgentController').call(self, { header }), denied)
 })
 
 
@@ -111,11 +142,9 @@ test('bound live-agent uploads reject cleared sessions and late completions', as
   h.clear('old')
   assert.throws(() => h.method('assertOrdinaryAgent', 'FileUploads').call(self, agent), denied)
   await assert.rejects(h.method('resolveAgent', 'FileUploads').call(self, 'old'), denied)
-  const other = setup(); let finish
-  const late = { ctx: { ...other.ctx, agents: { get: () => agent } }, assertOrdinaryAgent: () => {} }
-  const pending = other.method('commit', 'FileUploads').call(late, agent, () => new Promise(resolve => { finish = resolve }))
-  other.clear('old'); finish({ name: 'file.txt' })
-  await assert.rejects(pending, denied)
+  const other = setup(); other.clear('old')
+  const late = { ctx: { ...other.ctx, agents: { get: () => agent } } }
+  assert.throws(() => other.method('stage', 'FileUploads').call(late, agent, {}), denied)
 })
 
 

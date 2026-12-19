@@ -319,7 +319,6 @@ private fun Preview(request: RiskRequest, expanded: Boolean, onToggle: () -> Uni
                     GuardKind.COMPUTER -> R.string.nm_risk_preview_computer
                     GuardKind.DEVICE -> R.string.nm_risk_preview_device
                     GuardKind.SCHEDULED -> R.string.nm_risk_preview_scheduled
-                    GuardKind.IME -> R.string.nm_risk_preview_ime
                     GuardKind.EMAIL -> R.string.nm_risk_preview_email
                 },
             ),

@@ -9655,13 +9655,7 @@ class ChatViewModel(
             // /var/minis/{workspace,attachments,offloads,browser} files.
             ReadImageTool.NAME -> executeReadImageTool(argsJson)
             io.github.nanomuse.hands.HandsChatTool.NAME -> { // nanoMuse: keep the native chat turn through screen approvals.
-                val session = activeSessionId
-                val progress = observeHandsProgress(session, toolId, toolBlocks, assistantId, currentText)
-                try {
-                    io.github.nanomuse.hands.HandsChatTool.execute(context, session, argsJson)
-                } finally {
-                    progress.cancel()
-                }
+                io.github.nanomuse.hands.HandsChatTool.execute(context, activeSessionId, argsJson)
             }
             "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText)
             "browser_use" -> executeBrowserUseTool(argsJson)
@@ -9811,42 +9805,6 @@ class ChatViewModel(
             "bash /tmp/.minis-exec-\$\$.sh; rc=\$?; rm -f /tmp/.minis-exec-\$\$.sh; exit \$rc )"
     }
 
-    // nanoMuse: show background Hands progress for both native chat and existing shell calls.
-    private fun observeHandsProgress(
-        dispatchSessionId: String,
-        toolId: String,
-        toolBlocks: MutableList<AssistantBlock>,
-        assistantId: String,
-        currentText: String,
-    ): Job {
-        val preexistingOwner = io.github.nanomuse.hands.HandsRunProgress.state.value
-            ?.takeIf { it.active }
-            ?.owner
-        return viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            var acceptedRunId: String? = null
-            io.github.nanomuse.hands.HandsRunProgress.state.collect { snapshot ->
-                if (snapshot == null || !snapshot.background ||
-                    snapshot.sessionId != dispatchSessionId ||
-                    snapshot.owner == preexistingOwner
-                ) {
-                    return@collect
-                }
-                if (acceptedRunId == null) {
-                    if (!snapshot.active) return@collect
-                    acceptedRunId = snapshot.runId
-                }
-                if (snapshot.runId != acceptedRunId) return@collect
-                val idx = toolBlocks.indexOfFirst { it.id == toolId }
-                if (idx >= 0) {
-                    toolBlocks[idx] = toolBlocks[idx].copy(
-                        handsProgress = io.github.nanomuse.hands.HandsRunProgress.describe(context, snapshot),
-                    )
-                    updateAssistantMessage(assistantId, currentText, true, toolBlocks)
-                }
-            }
-        }
-    }
-
     private suspend fun executeShellCommand(
         argsJson: String,
         toolId: String,
@@ -9854,7 +9812,6 @@ class ChatViewModel(
         assistantId: String,
         currentText: String,
     ): ToolExecutionResult {
-        var handsProgressJob: Job? = null
         return try {
             val args = JSONObject(argsJson)
             var command = args.optString("command", "")
@@ -9964,10 +9921,6 @@ class ChatViewModel(
                 }
             }
 
-            if (isHandsRun) {
-                handsProgressJob = observeHandsProgress(dispatchSessionId, toolId, toolBlocks, assistantId, currentText) // nanoMuse
-            }
-
             var result = ExecutionCoordinator.execute(
                 sessionId = dispatchSessionId,
                 command = command,
@@ -10058,8 +10011,6 @@ class ChatViewModel(
             )
         } catch (e: Exception) {
             ToolExecutionResult("Error: ${e.message}", false)
-        } finally {
-            handsProgressJob?.cancel()
         }
     }
 
@@ -11914,7 +11865,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
 
 
     fun cancelStream() {
-        // nanoMuse: the background screen runs in a native worker, outside the shell process.
+        // nanoMuse: the screen run happens in a native worker, outside the shell process.
         // Stop only the run owned by this chat, including either side of a draft-id rename.
         linkedSetOf(activeSessionId, sessionId, realSessionId)
             .filter { it.isNotEmpty() }

@@ -1,8 +1,6 @@
 package io.github.nanomuse.hands
 
 import android.content.Context
-import io.github.nanomuse.display.AgentDisplay
-import io.github.nanomuse.shell.INanoMuseShell
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
@@ -11,10 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mockito.Mockito.`when`
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.times
-import org.mockito.Mockito.verify
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,20 +138,6 @@ class HandsStopTest {
 
         assertFalse(completed)
         assertEquals(1, taps)
-    }
-
-    @Test
-    fun `virtual double tap does not inject a second tap after Stop`() {
-        val shell = mock(INanoMuseShell::class.java)
-        val display = mock(AgentDisplay::class.java)
-        `when`(display.displayId).thenReturn(42)
-        `when`(shell.injectTap(42, 10, 20)).thenReturn(true)
-        val target = VirtualDisplayTarget(display, shell)
-        val op = HandsOperator(mock(Context::class.java))
-
-        assertFalse(op.doubleTap(tap = { target.tap(10, 20) }, between = { op.requestStop() }))
-
-        verify(shell, times(1)).injectTap(42, 10, 20)
     }
 
     @Test

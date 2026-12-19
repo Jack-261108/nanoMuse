@@ -7,7 +7,7 @@
 
 作出这项决定时，桌面版使用自行维护的框架：Electron 外壳内运行 Python 程序，程序自己实现智能体循环、工具注册、技能、日程、记忆、子智能体和网页界面。它与手机和浏览器演示共用代码，这是采用该方案的原因。
 
-这些功能在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）中都有对应实现。dsh 是采用 MIT 许可证的开源智能体框架，插件系统建立在 [Cordis](https://github.com/cordiverse/cordis) 上。它提供网页版、桌面版、MCP 客户端（按统一协议连接外部工具的组件）、技能、目标、计划模式、上下文压缩、任务委派、审批策略、电脑操作，以及可在配置中接入任意 OpenAI 兼容接口的模型层。作出决定时的版本是 0.2.0-rc，属于开发者预览版，插件 API 仍会发生不兼容变更。不过，它已有的社区规模，是本项目自行开发多年也难以达到的。
+这些功能在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）中都有对应实现。dsh 是采用 MIT 许可证的开源智能体框架，插件系统建立在 [Cordis](https://github.com/cordiverse/cordis) 上。它提供网页版、桌面版、MCP 客户端（按统一协议连接外部工具的组件）、技能、目标、计划模式、上下文压缩、任务委派、审批策略、电脑操作，以及可在配置中接入任意 OpenAI 兼容接口的模型层。当前钉住的版本是 0.2.2-rc.5，属于开发者预览版，插件 API 仍会发生不兼容变更。不过，它已有的社区规模，是本项目自行开发多年也难以达到的。
 
 因此，新桌面版采用 **dsh 加 nanoMuse 插件**。账号、形象、口吻、手（Hands，查看并操作屏幕的能力）、Reach（跨设备访问和委派任务的能力）及哨兵（Sentinel，检查操作风险和权限的组件）通过插件接入；智能体循环、工具体系和界面使用 dsh 的实现。项目不再为桌面版单独维护另一套框架。手机继续使用 Python 运行时，因为 dsh 基于 Node，无法在 Android 上运行。浏览器演示暂时也继续使用 Python。不同实现仍通过同一个账号互通。
 
@@ -17,8 +17,8 @@
 
 - **账号**。宿主服务 `nanomuseCloud` 使用与手机和旧桌面版相同的两个接口 `/v1/auth/code`、`/v1/auth/verify` 登录中继（负责账号和设备通信的服务）。它将 key 以 `NANOMUSE_CLOUD_TOKEN` 存入 dsh 凭据库，并在模型适配器 `dsh-llm-pi-ai` 中添加名为 *nanoMuse Cloud* 的服务商，base URL 为中继的 `/v1`。这里直接使用 dsh 的适配器，因为两端都支持 OpenAI Chat Completions 协议。退出登录时，凭据和服务商配置都会删除。设置页通过仅允许同源访问的本机回环 API `/nanomuse/cloud/{status,code,verify,refresh,sign-out}` 获取数据。「回环」指通信只在本机内部进行。
 - **形象和名字**。网页组件使用 dsh 的插槽，即插件预留的界面位置，在侧栏品牌区和欢迎区显示小龙及 *nanoMuse* 字标，并在设置中添加 nanoMuse 账号区域。登录流程为手机号或邮箱、验证码、已登录，随后显示脱敏账号标识、额度和模型。配置补丁会关闭默认品牌插件，静态图片由宿主提供。
-- **口吻**。dsh 网页会话使用智能体预设，预设内的人设优先于全局人设。因此，插件包声明并默认使用 `nanomuse` 预设，插件列表与 dsh 的 *Standard* 相同，人设改为 nanoMuse。用户仍可选择 *Standard*、*PTC* 或 *Minimal*。
-- **手，首个以插件接入的 nanoMuse 能力**。预设将 dsh 的 MCP 客户端连接到 `nanomuse mcp`，见 [cli.md](cli.md#audit-and-config)。运行时通过 stdio（程序的标准输入和输出）提供 `computer_screen`、`computer_act` 及它们的描述和参数结构，在 dsh 中分别显示为 `mcp__nanomuse__computer_screen`、`…computer_act`。截图作为 MCP 图片传输，因此视觉模型能够查看屏幕。桥接组件会在模型调用层执行原本由运行时哨兵负责的检查：按回车或提交、使用影响较大的快捷键、点击敏感词清单中的文字时，会先拒绝调用并说明原因。只有用户在对话中同意后，模型才可添加 `confirmed: true` 再调用。dsh 自身的审批策略还可以在工具执行前加入实际的权限拦截。运行时 `config.toml` 中启用的连接器也由同一个服务器提供，包括 `read_emails` / `send_email`、`calendar`、`contacts`。因此，为运行时配置的邮箱或日历也能在桌面版使用，工具出现后，设置 → 连接器会将它们列为已连接。如果运行时不在 `PATH`（系统搜索可执行文件的目录列表）中，可以用 `NANOMUSE_PY` 指定路径。未安装运行时时，预设仍可使用，但没有屏幕操作能力。
+- **口吻**。dsh 网页会话使用智能体预设，预设内的人设优先于全局人设。因此，插件包声明并默认使用 `nanomuse` 预设，以 dsh 的 *Standard* 为基础，加入 nanoMuse 的人设和工具，关闭插件管理工具。用户仍可选择 *Standard*、*PTC* 或 *Minimal*。
+- **手，首个以插件接入的 nanoMuse 能力**。预设将 dsh 的 MCP 客户端连接到 `nanomuse mcp`，见 [cli.md](cli.md#audit-and-config)。运行时通过 stdio（程序的标准输入和输出）提供 `computer_screen`、`computer_act` 及它们的描述和参数结构，在 dsh 中分别显示为 `mcp__nanomuse__computer_screen`、`…computer_act`。截图作为 MCP 图片传输，因此视觉模型能够查看屏幕。按回车、使用快捷键或点击敏感按钮等操作需要确认时，桌面版会显示审批卡片。你同意后，如果工具仍然可用，桌面版会将该操作重试一次。重试的截图仍归入原操作，超时或取消这轮对话时会停止。确认凭据由桌面版提供，模型不能批准自己的操作。运行时 `config.toml` 中启用的连接器也由同一个服务器提供，包括 `read_emails` / `send_email`、`calendar`、`contacts`。因此，为运行时配置的邮箱或日历也能在桌面版使用，工具出现后，设置 → 连接器会将它们列为已连接。如果运行时不在 `PATH`（系统搜索可执行文件的目录列表）中，可以用 `NANOMUSE_PY` 指定路径。未安装运行时时，预设仍可使用，但没有屏幕操作能力。
 
 这一部分已在全新安装、本地中继环境下完成端到端验证：登录后，无需重启，模型选择器就在 *nanoMuse Cloud* 下显示两个对话模型；新会话使用 *nanoMuse* 预设；「你是谁？」经中继得到符合 nanoMuse 人设的回答；「我屏幕上有什么？」调用一次 `mcp__nanomuse__computer_screen` 后，正确描述了桌面。具体复现步骤见 [`harness/README.md`](../../harness/README.md)。
 
@@ -88,11 +88,11 @@
 ## 实现中需要注意的事项 {#what-we-learned-building-the-slice}
 
 - 插件包补丁会替换整行 `config`，所以修改某行时必须重新写明该行需要的全部键。`insert:` 用于新增行。插件包配置层只在启动时读取，修改后要重启；profile 自身的补丁支持热重载。
-- 预设必须完整声明插件列表，因此 `nanomuse` 的列表复制自所固定 dsh 版本的 *Standard*。升级 dsh 时，要与 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml` 比较差异。nanoMuse 的能力作为插件加入这份列表。
+- 预设必须完整声明插件列表。升级 dsh 时，将 `nanomuse` 与 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml` 对照，保留 nanoMuse 的插件和人设，继续禁用插件管理和插件市场。
 - 欢迎区标题 *Into the Unknown* 是 dsh 的 `conversation` 命名空间中的语言字符串。同一命名空间、同一语言注册第二份词典会报错，因此目前插件无法替换它。需要上游增加插槽，或保留原文。
 - 两个界面组件以相同优先级注册同一插槽会报错，默认品牌图标的冲突就是这样发现的。应关闭其 `ui-brand-official` 配置行，无需再提高 nanoMuse 的优先级。
 - 模型选择器与列出 DeepSeek 模型一样，按 id 显示服务商模型，例如 `qwen3.8-flash`。显示名称保存在服务商配置行中，供 dsh 使用。
-- `dsh plugin add` 要求 `PATH` 中有 pnpm，并链接当前检出的源码。因此开发循环为 `pnpm build` 后重启，需要 Node 22.19+。
+- `dsh plugin add` 要求 `PATH` 中有 pnpm，并链接当前检出的源码。修改后运行 `pnpm build` 并重启即可。构建插件需要 Node 22.19 或更高版本，运行当前固定版本的 dsh 命令行工具需要 Node 24.9 或更高版本。
 - `settings.onboarding` 协调器每次只挂载一个步骤，且主视图必须是空白会话。它每次渲染都会提供新的 `complete` 闭包，所以步骤应只在初次挂载时作出完成判断，否则用户正在输入验证码时，一次重新渲染就可能将其退回第一页。
 - `tools/execute` 是能包住调用前后过程的钩子，写法为 `ctx.on('tools/execute', (exec, next) => …)`。不改工具本身，也能获知手或 Reach 的调用开始与结束，胶囊和步数计数器都据此更新。
 - 工具返回的图片必须经过附件存储 `attachments.saveImages`，并且 `llm.resolveModelInfo(...).inputModalities` 包含 `image` 时才能送入模型。否则工具只用文字描述看到的内容，MCP 客户端也遵守此规则。

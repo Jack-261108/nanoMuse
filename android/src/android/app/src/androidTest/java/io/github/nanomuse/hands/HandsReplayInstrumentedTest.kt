@@ -126,6 +126,7 @@ class HandsReplayInstrumentedTest {
                 }
             }
             val dir = folder(owned)
+            File(dir, "result.json").writeText("""{"mode":"background","outcome":"done"}""")
             val picture = File(dir, "step-1.jpg")
             val bitmap = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888)
             try { picture.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 75, it)) } }
@@ -137,12 +138,13 @@ class HandsReplayInstrumentedTest {
                     .put("screen", "minis://attachments/hands/$run/step-$n.jpg").toString()
             })
 
-            compose.setContent { MaterialTheme { HandsScreen(onBack = {}, onOpenProviders = {}, onOpenShizuku = {}) } }
+            compose.setContent { MaterialTheme { HandsScreen(onBack = {}, onOpenProviders = {}) } }
             compose.onNodeWithText(history).performScrollTo().performClick()
             waitForText(ownedTitle)
             compose.onNodeWithText(otherTitle).assertDoesNotExist()
             compose.onNodeWithText(ownedTitle).performClick()
             waitForPicture()
+            compose.onNodeWithText(app.getString(R.string.nm_hands_replay_background), substring = true).assertIsDisplayed()
             compose.onNodeWithText(previous).assertIsNotEnabled()
             compose.onNodeWithText(next).performClick()
             waitForText(noImage)

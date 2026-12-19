@@ -13,7 +13,7 @@ const schedule = "@deepseek-ai/dsh-experimental-schedule-bundle";
 const teams = "@deepseek-ai/dsh-experimental-agent-team-profile";
 const review = "@deepseek-ai/dsh-experimental-auto-review";
 const voice = "@deepseek-ai/dsh-experimental-voice-input-bundle";
-const defaults = [base, web, schedule, "dsh-nanomuse"];
+const defaults = [base, web, "dsh-nanomuse"];
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "nm-profile-"));
@@ -61,7 +61,7 @@ test("enabled bundles and their saved order survive repeated desktop starts", (t
   }
 });
 
-test("turning optional bundles off, including Schedule, survives repeated starts", (t) => {
+test("turning optional bundles off does not bring back the retired schedule bundle", (t) => {
   const f = fixture(t);
   f.start();
   let manifest = f.read();

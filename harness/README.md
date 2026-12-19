@@ -30,21 +30,20 @@ sub-agents, MCP, the web UI — is dsh's, unchanged.
 
 ## Run it
 
-Node 22.19+ (24 is what we use) and pnpm. dsh is installed separately; the bundle is
-linked into a profile of it, so you can hack on the bundle and restart.
+Use Node 24.9+ and pnpm to run the pinned dsh CLI. The plugin alone builds on Node 22.19+.
+Install dsh separately and link the bundle into a profile. Rebuild and restart to try changes.
 
 ```sh
 # 1. a scratch dsh and a scratch home (nothing touches ~/.dsh)
-mkdir -p /tmp/nm-dev/dsh && cd /tmp/nm-dev/dsh && npm init -y >/dev/null && npm install @deepseek-ai/dsh@0.2.0-rc.2
+mkdir -p /tmp/nm-dev/dsh && cd /tmp/nm-dev/dsh && npm init -y >/dev/null && npm install @deepseek-ai/dsh@0.2.2-rc.5
 export DSH_HOME=/tmp/nm-dev/dsh-home
 
 # 2. build the bundle
 cd /path/to/nanoMuse/harness/dsh-nanomuse
 pnpm install && pnpm build && pnpm test
 
-# 3. a profile from dsh's web template, with the schedule bundle (the goals' automations) and ours linked in
+# 3. The web profile includes scheduling. Link the nanoMuse bundle.
 /tmp/nm-dev/dsh/node_modules/.bin/dsh --profile nanomuse --from-default-profile web --dump-config >/dev/null
-/tmp/nm-dev/dsh/node_modules/.bin/dsh plugin --profile nanomuse add @deepseek-ai/dsh-experimental-schedule-bundle
 /tmp/nm-dev/dsh/node_modules/.bin/dsh plugin --profile nanomuse add "$PWD"
 
 # 4. boot — against the production relay, or a local one (docs/every-device.md, "Debugging it all on one machine");
@@ -91,7 +90,7 @@ external plugins. The bundle goes in the same way as above. Every release carrie
 packed, `dsh-nanomuse-<v>.tgz` (`nanoMuse-Harness-<v>.tgz` up to 0.1.29) with its line in
 `SHA256SUMS-harness.txt` (built by
 `.github/workflows/harness.yml`, which also installs the tarball into a fresh dsh
-profile to be sure it loads): install DeepSeek Harness Desktop 0.2.0-rc.2 from
+profile to be sure it loads): install DeepSeek Harness Desktop 0.2.2-rc.5 from
 [its releases](https://github.com/deepseek-ai/deepseek-harness/releases), start it once
 so the `desktop` profile exists, quit it fully, then
 
@@ -129,7 +128,7 @@ one exact Electron version, no range) running the `dsh` under `resources/dsh`, w
 and `dsh-nanomuse` side by side at build time. The profile the Host boots lives under
 `~/.nanomuse/desktop/profiles/nanomuse` (its own home; the CLI's `~/.dsh` is not touched; a
 home left by nanoMuse Harness 0.1.28–0.1.29 under `~/.nanomuse/harness` is taken over once):
-a manifest naming the four bundles (dsh's base and web app, the schedule bundle, ours) and a link `node_modules/dsh-nanomuse` to the copy
+a manifest naming three bundles (dsh's base, its web app with scheduling, and nanoMuse) and a link `node_modules/dsh-nanomuse` to the copy
 under resources, refreshed every start, which is how the Loader finds a bundle that is not
 among the harness's own packages. The shell reads the Host's `dsh web: http://127.0.0.1:…`
 line and loads that URL; external links open in the browser; a Host that does not come up
@@ -138,7 +137,7 @@ too (a PyInstaller build of the Python package, `resources/runtime`), and
 `NANOMUSE_PY` points the preset's `nanomuse mcp` at it — so "what is on my screen?" works
 out of the box. `~/.nanomuse/desktop/desktop.log` has the shell's and the Host's lines.
 
-Build it yourself (Node 22+, pnpm; Python 3.12 with `pip install -e ".[hands]" pyinstaller`
+Build it yourself (Node 24.9+, pnpm, Python 3.12 with `pip install -e ".[hands]" pyinstaller`
 for the hands):
 
 ```sh
@@ -232,5 +231,5 @@ the person for the bundle, installed by npm at build time and carried unmodified
 every package's licence file, inside nanoMuse Desktop. "DeepSeek Harness" and "DSH" are
 DeepSeek's names: we say *built on DeepSeek Harness* (the About says so, the welcome
 dialog says so), and never use them in ours — the app is *nanoMuse*, and *harness* in this
-directory's name is the word, not their name. DeepSeek Harness is a developer preview (0.2.0-rc); its plugin API
+directory's name is the word, not their name. DeepSeek Harness is a developer preview (0.2.2-rc.5); its plugin API
 will break, and this bundle pins the version it was written against.

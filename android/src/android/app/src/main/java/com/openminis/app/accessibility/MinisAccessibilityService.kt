@@ -11,20 +11,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo // nanoMuse: default-display windows for wireless pairing code reader
 import androidx.annotation.RequiresApi
 import com.openminis.app.logging.AppLogger
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.MutableStateFlow // nanoMuse: observe accessibility connection state
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * MinisAccessibilityService — host-side AccessibilityService backing the
@@ -41,11 +36,6 @@ class MinisAccessibilityService : AccessibilityService() {
         @Volatile
         private var _instance: MinisAccessibilityService? = null
 
-        private val _instanceFlow = MutableStateFlow<MinisAccessibilityService?>(null) // nanoMuse: reactive service state for wireless pairing setup
-        val instanceFlow: StateFlow<MinisAccessibilityService?> = _instanceFlow.asStateFlow()
-        // nanoMuse: reactive instance flow for AccessibilityRepair monitoring
-        val instance: StateFlow<MinisAccessibilityService?> get() = instanceFlow
-
         fun getInstance(): MinisAccessibilityService? = _instance
     }
 
@@ -55,9 +45,6 @@ class MinisAccessibilityService : AccessibilityService() {
         val className: String?,
         val text: String?,
         val timestamp: Long,
-        // nanoMuse: retain displayId and eventTime (in SystemClock.uptimeMillis() timebase)
-        val displayId: Int = Display.INVALID_DISPLAY,
-        val eventTime: Long = SystemClock.uptimeMillis(),
     )
 
     private val eventRing = ConcurrentLinkedQueue<RecordedEvent>()
@@ -68,14 +55,12 @@ class MinisAccessibilityService : AccessibilityService() {
     override fun onCreate() {
         super.onCreate()
         _instance = this
-        _instanceFlow.value = this // nanoMuse: publish connected instance
         AppLogger.info(TAG, "service created")
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         _instance = this
-        _instanceFlow.value = this // nanoMuse: publish connected instance
         // [T-android-a11y-miui-service-failure] Breadcrumb on (re)bind. On OEM
         // ROMs (MIUI etc.) the system kills + rebinds this service repeatedly,
         // surfacing "此服务出现故障"; a connect log lets us correlate a degraded
@@ -95,43 +80,14 @@ class MinisAccessibilityService : AccessibilityService() {
         }
     }
 
-    // nanoMuse: resolve which display the accessibility event came from
-    private fun displayOf(event: AccessibilityEvent): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val d = event.displayId
-            if (d != Display.INVALID_DISPLAY) return d
-        }
-        val windowId = event.windowId
-        if (windowId == -1) return Display.INVALID_DISPLAY
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val all = runCatching { windowsOnAllDisplays }.getOrNull()
-            if (all != null) {
-                for (i in 0 until all.size()) {
-                    if (all.valueAt(i).any { it.id == windowId }) return all.keyAt(i)
-                }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val w = runCatching { windows?.firstOrNull { it.id == windowId } }.getOrNull()
-            if (w != null) return w.displayId
-        }
-        // nanoMuse: an unknown source must not count as a user's main-screen interaction.
-        return Display.INVALID_DISPLAY
-    }
-
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        // nanoMuse: extract displayId and eventTime in uptimeMillis
-        val dId = displayOf(event)
-        val eTime = if (event.eventTime > 0) event.eventTime else SystemClock.uptimeMillis()
         val rec = RecordedEvent(
             type = AccessibilityEvent.eventTypeToString(event.eventType),
             packageName = event.packageName?.toString(),
             className = event.className?.toString(),
             text = event.text?.joinToString(" ") { it?.toString() ?: "" }?.takeIf { it.isNotBlank() },
             timestamp = System.currentTimeMillis(),
-            displayId = dId,
-            eventTime = eTime,
         )
         eventRing.offer(rec)
         while (eventRing.size > EVENT_RING_CAP) eventRing.poll()
@@ -148,22 +104,12 @@ class MinisAccessibilityService : AccessibilityService() {
         super.onDestroy()
         if (_instance === this) {
             _instance = null
-            _instanceFlow.value = null // nanoMuse: clear instance state on disconnect
         }
         eventRing.clear()
         nodeRegistry.clear()
         eventListeners.clear()
         AppLogger.info(TAG, "service destroyed")
     }
-
-    // nanoMuse: read only default-display windows so pairing auto-read never mixes secondary displays.
-    fun defaultDisplayWindows(): List<AccessibilityWindowInfo> = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            windowsOnAllDisplays.get(Display.DEFAULT_DISPLAY)?.toList() ?: windows.orEmpty()
-        } else {
-            windows.orEmpty()
-        }
-    }.getOrDefault(emptyList())
 
     fun snapshotEvents(): List<RecordedEvent> = eventRing.toList()
 

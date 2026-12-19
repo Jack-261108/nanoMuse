@@ -47,8 +47,8 @@ data class RiskRequest(
      * confirms with the phone's screen lock ([needsCredential]), and the first time is always
      * asked because the grant can only come from the card.
      */
-    val canSession: Boolean get() = assessment.rememberable && assessment.warnings.isEmpty() && assessment.riskClass != RiskClass.MONEY && kind != GuardKind.DEVICE && kind != GuardKind.SCHEDULED && kind != GuardKind.IME
-    val canAlways: Boolean get() = assessment.rememberable && assessment.warnings.isEmpty() && kind != GuardKind.IME && !assessment.target.isNullOrBlank()
+    val canSession: Boolean get() = assessment.rememberable && assessment.warnings.isEmpty() && assessment.riskClass != RiskClass.MONEY && kind != GuardKind.DEVICE && kind != GuardKind.SCHEDULED
+    val canAlways: Boolean get() = assessment.rememberable && assessment.warnings.isEmpty() && !assessment.target.isNullOrBlank()
     val canRemember: Boolean get() = canSession || canAlways
     val needsCredential: Boolean get() = assessment.riskClass == RiskClass.MONEY
     val declineScope: String? get() = if (kind == GuardKind.SCHEDULED) null else (canonicalAction ?: assessment.target)?.takeIf { it.isNotBlank() }?.let {
@@ -70,7 +70,7 @@ sealed class GateOutcome {
  * OpenMinis' `ConfigConfirmationGate` so the background-notification plumbing can be shared.
  * A request that gets no answer within [TIMEOUT_MS] is a denial — the agent stops and waits
  * rather than doing the thing on a stale "yes". A request with `timeoutMs <= 0` waits until
- * it is answered or withdrawn (the keyboard consent for the background screen).
+ * it is answered or withdrawn.
  */
 object RiskGate {
     private const val TAG = "RiskGate"

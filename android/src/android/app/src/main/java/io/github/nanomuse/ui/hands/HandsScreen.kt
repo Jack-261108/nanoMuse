@@ -3,50 +3,38 @@ package io.github.nanomuse.ui.hands
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Accessibility
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openminis.app.MinisApp
 import com.openminis.app.R
 import com.openminis.app.offload.ShizukuManager
@@ -56,20 +44,12 @@ import com.openminis.app.ui.settings.SettingsSection
 import com.openminis.app.ui.settings.SettingsSwitchRow
 import io.github.nanomuse.hands.AdbKeyboardHelper
 import io.github.nanomuse.hands.Hands
-import io.github.nanomuse.hands.HandsDisplayBridge
-import io.github.nanomuse.shell.SharedShell
-import io.github.nanomuse.shell.setup.BuiltinShellFailure
-import io.github.nanomuse.shell.setup.BuiltinShellFix
-import io.github.nanomuse.shell.setup.BuiltinShellManager
-import io.github.nanomuse.shell.setup.BuiltinShellStatus
-import io.github.nanomuse.shell.setup.DeveloperSettings
 import io.github.nanomuse.ui.home.MuseTones
-import kotlinx.coroutines.launch
 
 const val ROUTE_HANDS = "nanomuse/hands"
 
 /**
- * Settings → Hands. The switch (off by default), the three things the hands need — the
+ * Settings → Hands. The switch (off by default), the things the hands need — the
  * accessibility service, drawing over other apps, a model that sees pictures — each with
  * the button that fixes it, the screen model (a row that opens the picker of Settings →
  * Models), and the plain words on what the hands will and will not do.
@@ -78,13 +58,10 @@ const val ROUTE_HANDS = "nanomuse/hands"
 fun HandsScreen(
     onBack: () -> Unit,
     onOpenProviders: () -> Unit,
-    onOpenShizuku: () -> Unit,
     onOpenHandsModel: () -> Unit = onOpenProviders,
 ) {
     var showReplay by rememberSaveable { mutableStateOf(false) }
     if (showReplay) { HandsReplayScreen { showReplay = false }; return }
-    var showWireless by rememberSaveable { mutableStateOf(false) }
-    if (showWireless) { HandsWirelessSetup(onBack = { showWireless = false }, onOpenShizuku = onOpenShizuku); return }
     val context = LocalContext.current
     val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull
     val config = repo?.config?.collectAsState()?.value
@@ -92,8 +69,6 @@ fun HandsScreen(
     val enabled by remember(context) { Hands.enabledFlow(context) }.collectAsState(initial = Hands.enabled(context))
     var tick by remember { mutableIntStateOf(0) }
     val active by Hands.active.collectAsState()
-    val shizuku by ShizukuManager.snapshot.collectAsState()
-    val localBridge by HandsDisplayBridge.ready.collectAsState()
 
     // Permissions are granted in other apps; re-read when the user comes back.
     val owner = LocalLifecycleOwner.current
@@ -102,9 +77,8 @@ fun HandsScreen(
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
-    val readiness = remember(tick, config, shizuku, localBridge) { Hands.readiness(context) }
-    val overlayMode = remember(tick) { Hands.backgroundOverlayMode(context) }
-    var overlayScale by remember(tick) { mutableFloatStateOf(Hands.overlayScale(context)) }
+    val shizuku by ShizukuManager.snapshot.collectAsState()
+    val readiness = remember(tick, config, shizuku.state) { Hands.readiness(context) }
     val visionEntries = remember(config) { Hands.visionEntries(context) }
 
     SettingsScaffold(title = stringResource(R.string.nm_hands_title), onBack = onBack) {
@@ -116,13 +90,14 @@ fun HandsScreen(
             modifier = Modifier.padding(horizontal = 16.dp).padding(top = 12.dp),
         )
 
-        SettingsSection(footer = stringResource(R.string.nm_hands_switch_footer)) {
+        SettingsSection(
+            footer = stringResource(R.string.nm_hands_switch_footer),
+        ) {
             SettingsSwitchRow(
                 title = stringResource(R.string.nm_hands_switch),
                 subtitle = when {
                     active -> stringResource(R.string.nm_hands_status_working)
                     enabled && readiness.ready -> stringResource(R.string.nm_hands_status_ready)
-                    enabled && readiness.canStart -> stringResource(R.string.nm_hands_wireless_paired)
                     enabled -> stringResource(R.string.nm_hands_status_missing)
                     else -> stringResource(R.string.nm_hands_status_off)
                 },
@@ -130,21 +105,6 @@ fun HandsScreen(
                 onCheckedChange = { Hands.setEnabled(context, it) },
                 icon = Icons.Outlined.PhoneAndroid,
                 iconColor = if (enabled) MuseTones.action else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val supportsBackground = readiness.backgroundAndroidOk && readiness.secondaryDisplays
-            SettingsSwitchRow(
-                title = stringResource(R.string.nm_hands_background_screen),
-                subtitle = stringResource(
-                    if (supportsBackground) R.string.nm_hands_background_detail else R.string.nm_hands_background_unsupported,
-                ),
-                checked = readiness.backgroundScreen,
-                enabled = !active && (supportsBackground || readiness.backgroundScreen),
-                onCheckedChange = {
-                    Hands.setBackgroundScreen(context, it)
-                    tick++
-                    if (it && !readiness.backgroundBridgeReady) showWireless = true
-                },
-                icon = Icons.Outlined.Layers,
                 showDivider = active,
             )
             if (active) {
@@ -158,108 +118,16 @@ fun HandsScreen(
             }
         }
 
-        if (readiness.backgroundScreen) {
-            SettingsSection(
-                header = stringResource(R.string.nm_hands_overlay_section),
-                footer = stringResource(R.string.nm_hands_overlay_footer),
-            ) {
-                val modes = listOf(
-                    Triple(
-                        Hands.BackgroundOverlayMode.CHAT_ONLY,
-                        R.string.nm_hands_overlay_chat_only_title,
-                        R.string.nm_hands_overlay_chat_only_sub,
-                    ),
-                    Triple(
-                        Hands.BackgroundOverlayMode.COMPACT,
-                        R.string.nm_hands_overlay_compact_title,
-                        R.string.nm_hands_overlay_compact_sub,
-                    ),
-                    Triple(
-                        Hands.BackgroundOverlayMode.PREVIEW,
-                        R.string.nm_hands_overlay_preview_title,
-                        R.string.nm_hands_overlay_preview_sub,
-                    ),
-                )
-                val showScaleSlider = overlayMode != Hands.BackgroundOverlayMode.CHAT_ONLY
-                modes.forEachIndexed { idx, (mode, titleRes, subRes) ->
-                    val selected = overlayMode == mode
-                    SettingsRow(
-                        title = stringResource(titleRes),
-                        subtitle = stringResource(subRes),
-                        onClick = if (active) null else ({
-                            Hands.setBackgroundOverlayMode(context, mode)
-                            tick++
-                        }),
-                        showChevron = false,
-                        showDivider = idx < modes.lastIndex || showScaleSlider,
-                        minHeight = 64.dp,
-                        trailing = {
-                            if (selected) {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = MuseTones.action,
-                                )
-                            }
-                        },
-                    )
-                }
-                if (showScaleSlider) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = stringResource(R.string.nm_hands_overlay_scale_title),
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${(overlayScale * 100).toInt()}%",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Slider(
-                            value = overlayScale,
-                            onValueChange = {
-                                overlayScale = Hands.setOverlayScale(context, it)
-                            },
-                            valueRange = Hands.MIN_OVERLAY_SCALE..Hands.MAX_OVERLAY_SCALE,
-                            steps = 5,
-                        )
-                    }
-                }
-            }
-        }
-
         // ── what it needs ──
         // C11: with no provider that has a model that sees, the footer is the one sentence that says which would
         SettingsSection(
             header = stringResource(R.string.nm_hands_section_needs),
-            footer = when {
-                visionEntries.isEmpty() -> stringResource(R.string.nm_cap_hands_unavailable)
-                readiness.backgroundScreen -> null
-                else -> stringResource(R.string.nm_hands_needs_footer)
+            footer = if (visionEntries.isEmpty()) {
+                stringResource(R.string.nm_cap_hands_unavailable)
+            } else {
+                stringResource(R.string.nm_hands_needs_footer)
             },
         ) {
-            if (readiness.backgroundScreen) {
-                SettingsRow(
-                    title = stringResource(R.string.nm_hands_wireless_title),
-                    subtitle = stringResource(
-                        when {
-                            readiness.backgroundBridgeReady -> R.string.nm_hands_status_ready
-                            readiness.wirelessPaired -> R.string.nm_hands_wireless_paired
-                            else -> R.string.nm_hands_wireless_pair
-                        },
-                    ),
-                    icon = Icons.Outlined.Layers,
-                    onClick = { showWireless = true },
-                )
-            }
             NeedRow(
                 icon = Icons.Outlined.Accessibility,
                 title = stringResource(R.string.nm_hands_need_a11y),
@@ -318,250 +186,6 @@ fun HandsScreen(
             }
         }
 
-        // ── virtual screen ──
-        val virtualScreenEnabled by remember(context) { Hands.virtualScreenEnabledFlow(context) }.collectAsState(initial = Hands.virtualScreenEnabled(context))
-        val pipInputEnabled by remember(context) { Hands.pipInputEnabledFlow(context) }.collectAsState(initial = Hands.pipInputEnabled(context))
-        val shellInstance by SharedShell.shell.collectAsState()
-        val builtin = remember(context) { BuiltinShellManager.instance(context) }
-        val builtinStatus by builtin.status.collectAsState()
-        val scanningPorts by builtin.scanningPorts.collectAsState()
-        val scope = rememberCoroutineScope()
-
-        val virtualScreenSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val isRepairNeeded = builtinStatus is BuiltinShellStatus.Failed && (builtinStatus as BuiltinShellStatus.Failed).fix == BuiltinShellFix.RePair
-        var confirmUnpair by remember { mutableStateOf(false) }
-        var showPairingGuide by remember { mutableStateOf(false) }
-
-        if (confirmUnpair) {
-            AlertDialog(
-                onDismissRequest = { confirmUnpair = false },
-                title = { Text(stringResource(R.string.nm_hands_virtual_screen_unpair_dialog_title)) },
-                text = { Text(stringResource(R.string.nm_hands_virtual_screen_unpair_dialog_body)) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirmUnpair = false
-                        scope.launch { builtin.unpair() }
-                    }) {
-                        Text(stringResource(R.string.nm_hands_virtual_screen_unpair_confirm), color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmUnpair = false }) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                },
-            )
-        }
-
-        val guideToastText = stringResource(R.string.nm_hands_virtual_screen_pair_guide_toast)
-        if (showPairingGuide) {
-            AlertDialog(
-                onDismissRequest = { showPairingGuide = false },
-                title = { Text(stringResource(R.string.nm_hands_virtual_screen_pair_guide_title)) },
-                text = { Text(stringResource(R.string.nm_hands_virtual_screen_pair_guide_body)) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showPairingGuide = false
-                        if (isRepairNeeded) {
-                            builtin.coordinator.startRepair()
-                        }
-                        builtin.coordinator.begin()
-                        android.widget.Toast.makeText(context, guideToastText, android.widget.Toast.LENGTH_LONG).show()
-                        val intents = DeveloperSettings.wirelessDebuggingPage()
-                        for (intent in intents) {
-                            if (runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
-                                break
-                            }
-                        }
-                    }) {
-                        Text(stringResource(R.string.nm_hands_virtual_screen_pair_guide_action))
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showPairingGuide = false }) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                },
-            )
-        }
-
-        SettingsSection(
-            header = stringResource(R.string.nm_hands_section_virtual_screen),
-            footer = stringResource(R.string.nm_hands_virtual_screen_footer),
-        ) {
-            val status = builtinStatus
-            val failedReason = (status as? BuiltinShellStatus.Failed)?.reason
-            val isNoWifi = failedReason == BuiltinShellFailure.NoWifi
-            val isOff = status is BuiltinShellStatus.WirelessDebuggingOff || failedReason == BuiltinShellFailure.WifiNotAllowed
-            val isRetry = status is BuiltinShellStatus.Failed && status.fix == BuiltinShellFix.Retry
-            val isCleanupPending = failedReason == BuiltinShellFailure.CleanupPending
-            val failureText = when (failedReason) {
-                BuiltinShellFailure.CleanupPending -> R.string.nm_hands_virtual_screen_cleanup_pending
-                BuiltinShellFailure.BackendUnavailable -> R.string.nm_hands_virtual_screen_backend_unavailable
-                BuiltinShellFailure.RootDenied -> R.string.nm_hands_virtual_screen_root_denied
-                else -> null
-            }
-
-            SettingsSwitchRow(
-                title = stringResource(R.string.nm_hands_virtual_screen_title),
-                subtitle = when {
-                    !virtualScreenSupported -> stringResource(R.string.nm_hands_virtual_screen_requires_android12)
-                    failureText != null -> stringResource(failureText)
-                    shellInstance != null -> stringResource(R.string.nm_hands_virtual_screen_ready)
-                    status is BuiltinShellStatus.Connecting -> stringResource(if (scanningPorts) R.string.nm_hands_virtual_screen_scanning_port else R.string.nm_hands_virtual_screen_connecting)
-                    isOff -> stringResource(R.string.nm_hands_virtual_screen_wireless_off)
-                    isRepairNeeded -> stringResource(R.string.nm_hands_virtual_screen_repair)
-                    isNoWifi -> stringResource(R.string.nm_hands_virtual_screen_no_wifi)
-                    isRetry -> stringResource(R.string.nm_hands_virtual_screen_retry_helper)
-                    else -> stringResource(R.string.nm_hands_virtual_screen_not_started)
-                },
-                checked = virtualScreenEnabled,
-                enabled = !isCleanupPending && (virtualScreenSupported || virtualScreenEnabled),
-                onCheckedChange = {
-                    if (!it || virtualScreenSupported) Hands.setVirtualScreenEnabled(context, it)
-                },
-                icon = Icons.Outlined.Layers,
-                iconColor = if (virtualScreenEnabled && shellInstance != null) MuseTones.action else MaterialTheme.colorScheme.onSurfaceVariant,
-                showDivider = true,
-            )
-
-            SettingsSwitchRow(
-                title = stringResource(R.string.nm_hands_pip_input),
-                subtitle = stringResource(R.string.nm_hands_pip_input_sub),
-                checked = pipInputEnabled,
-                enabled = virtualScreenEnabled,
-                onCheckedChange = { Hands.setPipInputEnabled(context, it) },
-                icon = Icons.Outlined.TouchApp,
-                iconColor = if (pipInputEnabled) MuseTones.action else MaterialTheme.colorScheme.onSurfaceVariant,
-                showDivider = true,
-            )
-
-            if (virtualScreenSupported && isCleanupPending) {
-                SettingsRow(
-                    title = stringResource(R.string.nm_hands_virtual_screen_retry_helper),
-                    subtitle = stringResource(R.string.nm_hands_virtual_screen_cleanup_pending),
-                    onClick = { scope.launch { builtin.retry() } },
-                    showDivider = false,
-                )
-            } else if (virtualScreenSupported && shellInstance == null) {
-                val shizukuSnapshot by ShizukuManager.snapshot.collectAsState()
-                if (!builtin.paired || shizukuSnapshot.state == ShizukuManager.State.READY) {
-                    SettingsRow(
-                        title = stringResource(R.string.nm_hands_virtual_screen_start_helper),
-                        subtitle = stringResource(R.string.nm_hands_virtual_screen_start_sub),
-                        onClick = {
-                            scope.launch { builtin.retry() }
-                        },
-                        showDivider = true,
-                    )
-                }
-
-                if (!builtin.paired || isRepairNeeded) {
-                    SettingsRow(
-                        title = stringResource(if (isRepairNeeded) R.string.nm_hands_virtual_screen_repair else R.string.nm_hands_virtual_screen_pair_wireless),
-                        subtitle = stringResource(if (isRepairNeeded) R.string.nm_hands_virtual_screen_repair_sub else R.string.nm_hands_virtual_screen_pair_wireless_sub),
-                        onClick = {
-                            showPairingGuide = true
-                        },
-                        showDivider = true,
-                    )
-                } else {
-                    SettingsRow(
-                        title = when {
-                            isNoWifi -> stringResource(R.string.nm_hands_virtual_screen_no_wifi)
-                            isOff -> stringResource(R.string.nm_hands_virtual_screen_wireless_off)
-                            isRetry -> stringResource(R.string.nm_hands_virtual_screen_retry_helper)
-                            status is BuiltinShellStatus.Connecting -> stringResource(if (scanningPorts) R.string.nm_hands_virtual_screen_scanning_port else R.string.nm_hands_virtual_screen_connecting)
-                            else -> stringResource(R.string.nm_hands_virtual_screen_start_helper)
-                        },
-                        subtitle = when {
-                            isNoWifi -> stringResource(R.string.nm_hands_virtual_screen_no_wifi_sub)
-                            isOff -> stringResource(R.string.nm_hands_virtual_screen_wireless_off_sub)
-                            failureText != null -> stringResource(failureText)
-                            isRetry -> stringResource(R.string.nm_hands_virtual_screen_start_wireless_sub)
-                            else -> stringResource(R.string.nm_hands_virtual_screen_start_wireless_sub)
-                        },
-                        onClick = {
-                            when {
-                                isNoWifi -> {
-                                    val intents = DeveloperSettings.wifiPage()
-                                    for (intent in intents) {
-                                        if (runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
-                                            break
-                                        }
-                                    }
-                                }
-                                isOff -> {
-                                    val intents = DeveloperSettings.wirelessDebuggingPage()
-                                    for (intent in intents) {
-                                        if (runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
-                                            break
-                                        }
-                                    }
-                                    scope.launch { builtin.retry() }
-                                }
-                                else -> {
-                                    scope.launch { builtin.retry() }
-                                }
-                            }
-                        },
-                        showDivider = true,
-                    )
-                }
-
-                SettingsRow(
-                    title = stringResource(R.string.nm_hands_virtual_screen_copy_cmd),
-                    subtitle = stringResource(R.string.nm_hands_virtual_screen_copy_cmd_sub),
-                    onClick = {
-                        val cmd = SharedShell.getAdbCommand(context)
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("adb_cmd", cmd))
-                        android.widget.Toast.makeText(context, R.string.nm_sysfile_copied, android.widget.Toast.LENGTH_LONG).show()
-                    },
-                    showDivider = builtin.paired,
-                )
-
-                if (builtin.paired) {
-                    SettingsRow(
-                        title = stringResource(R.string.nm_hands_virtual_screen_unpair),
-                        subtitle = stringResource(R.string.nm_hands_virtual_screen_auto_recovery_sub),
-                        onClick = {
-                            confirmUnpair = true
-                        },
-                        showDivider = false,
-                    )
-                }
-            } else if (virtualScreenSupported) {
-                if (builtin.paired) {
-                    SettingsRow(
-                        title = stringResource(R.string.nm_hands_virtual_screen_unpair),
-                        subtitle = stringResource(R.string.nm_hands_virtual_screen_auto_recovery_sub),
-                        onClick = {
-                            confirmUnpair = true
-                        },
-                        showDivider = false,
-                    )
-                } else {
-                    SettingsRow(
-                        title = stringResource(R.string.nm_hands_virtual_screen_stop_helper),
-                        subtitle = stringResource(R.string.nm_hands_virtual_screen_stop_sub),
-                        onClick = {
-                            scope.launch { builtin.stop() }
-                        },
-                        showDivider = true,
-                    )
-                    SettingsRow(
-                        title = stringResource(R.string.nm_hands_virtual_screen_pair_wireless),
-                        subtitle = stringResource(R.string.nm_hands_virtual_screen_pair_wireless_sub),
-                        onClick = {
-                            showPairingGuide = true
-                        },
-                        showDivider = false,
-                    )
-                }
-            }
-        }
-
         SettingsSection {
             SettingsRow(title = stringResource(R.string.nm_hands_replay_title), icon = Icons.Outlined.History,
                 onClick = { showReplay = true }, showDivider = false)
@@ -570,7 +194,7 @@ fun HandsScreen(
         // ── the rules ──
         SettingsSection(header = stringResource(R.string.nm_hands_section_rules)) {
             RuleRow(stringResource(R.string.nm_hands_rule_ladder))
-            if (!readiness.backgroundScreen) RuleRow(stringResource(R.string.nm_hands_rule_secrets))
+            RuleRow(stringResource(R.string.nm_hands_rule_secrets))
             RuleRow(stringResource(R.string.nm_hands_rule_approvals))
             RuleRow(stringResource(R.string.nm_hands_rule_stop))
             RuleRow(stringResource(R.string.nm_hands_rule_screenshots), last = true)
